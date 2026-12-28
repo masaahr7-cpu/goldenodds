@@ -1,0 +1,149 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Golden Odds</title><style>
+*{box-sizing:border-box;font-family:-apple-system,Arial,sans-serif}body{margin:0;background:#000;color:#fff;padding-bottom:96px}
+.wrap{max-width:480px;margin:auto;padding:16px}header{display:flex;justify-content:space-between;align-items:center;padding:6px 0 14px}
+.crown{width:42px;height:42px;border:1px solid #8a6d1f;border-radius:50%;display:grid;place-items:center;color:#f5c542;font-size:20px}
+h1{font-size:17px;margin:0;text-align:center}.sub{color:#aaa;font-size:12px;text-align:center}.bell{background:#222;border-radius:50%;width:38px;height:38px;display:grid;place-items:center}
+.pa{background:#8a6d3b;border-radius:50%;width:38px;height:38px;display:grid;place-items:center;font-weight:800;margin-left:-8px;border:2px solid #000}
+.gold{color:#f5c542}.green{color:#2ecc71}.muted{color:#999;font-size:13px}
+h2{font-size:21px;margin:18px 0 6px}.badge{background:#222;color:#ddd;font-size:10px;padding:5px 8px;border-radius:6px;letter-spacing:.5px}
+.row{display:flex;gap:10px;overflow-x:auto;padding-bottom:4px}.found{min-width:215px;background:#111;border:1px solid #6b5518;border-radius:14px;padding:14px}
+.stats{display:flex;justify-content:space-between;background:#1a1a1a;border-radius:10px;padding:10px;margin-top:28px;font-size:12px}.stats b{display:block;font-size:14px}
+.pills{display:flex;gap:8px;overflow-x:auto;margin:16px 0}.pills button{background:#222;color:#fff;border:0;padding:9px 15px;border-radius:20px;font-weight:700;white-space:nowrap}.pills button.on{background:#fff;color:#000}
+.card{background:#101010;border:1px solid #2a2a2a;border-radius:16px;padding:16px;margin:12px 0}.card.ai{border-color:#14532d}
+.time{float:right;color:#f5c542;border:1px solid #6b5518;padding:5px 8px;border-radius:8px;font-size:12px}
+.title{font-size:18px;font-weight:800;margin:14px 0}.box{background:#1a1a1a;border-radius:12px;padding:13px;display:flex;justify-content:space-between;text-align:center}
+.odds{color:#f5c542;font-size:26px;font-weight:900}.code{background:#222;border:1px solid #444;color:#f5c542;padding:6px 8px;border-radius:7px;font-size:12px;margin-right:6px}
+.note{background:#062e1d;color:#2ecc71;border:1px solid #14532d;padding:10px;border-radius:10px;font-size:12px}
+nav{position:fixed;bottom:14px;left:50%;transform:translateX(-50%);width:min(460px,94%);background:#1c1c1e;border:1px solid #333;border-radius:34px;display:flex;justify-content:space-around;align-items:center;padding:8px;z-index:9}
+nav button{background:none;border:0;color:#ccc;font-size:11px;padding:8px 12px;border-radius:24px}nav button.on{background:#2c2c2e;color:#f5c542}
+.plus{background:#2c2c2e!important;width:52px;height:52px;border-radius:50%!important;font-size:26px!important;color:#f5c542!important}
+.hidden{display:none}input{width:100%;background:#111;border:1px solid #333;color:#fff;padding:14px;border-radius:10px;margin:6px 0 14px;font-size:16px}
+label{font-size:13px;font-weight:700}.btn{width:100%;padding:15px;border-radius:12px;border:1px solid #444;background:#1a1a1a;color:#fff;font-weight:800}
+.score{display:flex;justify-content:space-around;align-items:center;text-align:center}.big{font-size:42px;font-weight:900}.circ{width:48px;height:48px;border:1px solid #8a6d1f;border-radius:50%;display:grid;place-items:center;color:#f5c542;margin:auto}
+.metric{display:flex;justify-content:space-between;padding:13px 0;border-bottom:1px solid #222}.prob{display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px}.prob div{background:#161616;border:1px solid #333;border-radius:12px;padding:14px;text-align:center}.prob .sel{background:#3a2f0d;border-color:#f5c542}
+.betgrid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:10px}.betgrid button{padding:13px;border-radius:11px;border:1px solid #6b5518;background:#1a1a1a;color:#fff;font-weight:800}.betgrid button span{color:#f5c542}.rank{display:flex;align-items:center;gap:12px;padding:14px 0;border-bottom:1px solid #222}.rank b{flex:1}
+</style></head><body><div class="wrap">
+<!-- HOME -->
+<section id="home"><header><div class="crown">♛</div><div><h1>Golden Odds</h1><div class="sub">Read the Game. Beat the Odds.</div></div><div style="display:flex"><div class="bell">🔔</div><div class="pa">PA</div></div></header>
+
+<div class="card" style="border:2px solid #f5c542;background:linear-gradient(180deg,#1a1503,#101010)">
+<div style="display:flex;justify-content:space-between"><span class="gold" style="font-weight:900;font-size:12px">♛ GOLDEN ODDS OFFICIAL</span><span class="badge" style="color:#2ecc71">● TODAY</span></div>
+<div class="title" style="font-size:22px;margin:10px 0 2px">Golden Odds Slip of the Day</div>
+<p class="muted" id="dayDate" style="margin:0 0 12px"></p>
+<div id="dayLegs"></div>
+<div class="box" style="margin-top:12px"><span class="muted">TOTAL ODDS<div class="odds" id="dayTotal"></div></span>
+<span class="muted">LEGS<div style="color:#fff;font-weight:800;margin-top:8px">3 Matches</div></span>
+<span class="muted">STAKE TZS 2,000<div class="green" style="font-weight:800;margin-top:8px" id="dayRet"></div></span></div>
+<p class="muted">Booking Codes: <span class="code">betPawa: GOLD-DAY1 ⧉</span><span class="code">SportyBet: SB-GOLD1</span><span class="code">Meridianbet: MB-GOLD1</span><span class="code">GSB: GSB-GOLD1</span></p>
+<p class="muted" style="margin-bottom:2px"><b style="color:#fff">Bet this slip now — tap your betting site:</b><br>Code is copied automatically and site opens. SportyBet loads slip automatically; others paste code in Booking Code box if asked.</p>
+<div id="dayBetButtons"></div>
+<button class="btn" style="margin-top:8px" onclick="copyDay()">Copy Slip of the Day</button>
+</div>
+<h2><span class="gold">Founding Tipsters</span> <span class="badge">● VERIFIED TRACK RECORD</span></h2>
+<p class="muted">Coaches #1 and #2 vetted on Tanzanian Premier League 1-unit flat stake ROI</p>
+<div class="row">
+<div class="found"><b><span class="gold">#1</span> Coach Magazi Tipster</b><div class="gold" style="font-size:12px">Founding Tipster</div><div class="stats"><span>ROI<b class="green">+24.8%</b></span><span>HIT RATE<b>68%</b></span><span>SETTLED<b>142</b></span></div></div>
+<div class="found"><b><span class="gold">#2</span> Coach Nelly Tipster</b><div class="gold" style="font-size:12px">Founding Tipster</div><div class="stats"><span>ROI<b class="green">+21.4%</b></span><span>HIT RATE<b>64%</b></span><span>SETTLED<b>128</b></span></div></div>
+</div>
+<div class="pills"><button class="on">All</button><button>betPawa</button><button>SportyBet</button><button>Meridianbet</button><button>GSB</button></div>
+<div class="pills"><button class="on">⚽ All Football Leagues</button><button>Tanzania Premier League</button><button>Premier League</button><button>La Liga</button><button>Serie A</button><button>Bundesliga</button><button>Ligue 1</button><button>Champions League</button><button>Europa League</button><button>CAF Champions League</button><button>Championship</button><button>Eredivisie</button><button>Primeira Liga</button><button>Super Lig</button><button>Saudi Pro League</button><button>MLS</button></div>
+<h2>Upcoming Slips <span class="muted">(6 active)</span></h2><div id="slips"></div>
+<div class="card"><span style="color:#ff5555;border:1px solid #ff5555;padding:3px 6px;border-radius:5px;font-size:11px">18+ ONLY</span> <b>Informational & Tactical Predictions Only</b><p class="muted">Predictions do not guarantee wins. No real-money wagers accepted. Responsible Gaming Helpline (GBT Tanzania): 0800 110 051.</p></div>
+</section>
+<!-- LIVE -->
+<section id="live" class="hidden"><header><span></span><div><h1>Live Stats</h1><div class="sub">Sample Match Momentum</div></div><div class="bell">📡</div></header>
+<h2>Mainland Derby <span class="badge" style="color:#f5c542">● 68' LIVE SAMPLE</span></h2>
+<div class="card score"><div><div class="circ">SSC</div><b>Simba SC</b><div class="muted">Home</div></div><div class="big"><span class="gold">1</span> : 1<div class="muted" style="font-size:12px">Second Half</div></div><div><div class="circ" style="color:#fff;border-color:#666">YGA</div><b>Young Africans</b><div class="muted">Away</div></div></div>
+<p class="muted">Sample live match statistics for illustrative evaluation.</p>
+<h2>Dual Momentum Metrics</h2><div class="card">
+<div class="metric"><b class="gold">Simba SC 54%</b><span class="muted">Possession</span><b>46% Yanga</b></div>
+<div class="metric"><b class="gold">12</b><span class="muted">Total Shots</span><b>9</b></div>
+<div class="metric"><b class="gold">5</b><span class="muted">Shots On Target</span><b>4</b></div>
+<div class="metric"><b class="gold">348</b><span class="muted">Accurate Passes</span><b>292</b></div></div>
+<h2>Model Probabilities</h2><div class="prob"><div class="sel">Home<br><b>Simba SC</b><br><span class="gold" style="font-size:20px;font-weight:900">44%</span></div><div>X<br><b>Draw</b><br><b style="font-size:20px">31%</b></div><div>Away<br><b>Yanga</b><br><b style="font-size:20px">25%</b></div></div>
+<div class="card"><div class="gold" style="font-size:12px;font-weight:800">FEATURED PREDICTION SLIP <span style="float:right;color:#2ecc71">ODDS 3.85</span></div><div class="title">Weekend Tanzanian Treble</div><p class="muted">By Coach Magazi Tipster · 3 Verified Legs</p><button class="btn" onclick="show('home')">↗ View Match Slip Breakdown</button></div>
+</section>
+<!-- RANKS -->
+<section id="ranks" class="hidden"><h1 style="font-size:18px">Leaderboard</h1><br><input placeholder="🔍 Search tipster or AI model">
+<div class="pills"><button class="on">All</button><button>Humans Only</button><button>vs AI</button></div>
+<div class="row"><div class="found" style="min-width:48%"><span class="muted">Top Verified ROI</span><h2>+24.8%</h2><span class="green">↗ 1-Unit Flat Stake</span></div><div class="found" style="min-width:48%"><span class="muted">Benchmark Hit Rate</span><h2>58%</h2><span class="green">↗ Min 20 Settled</span></div></div>
+<h2>All <span class="muted" style="float:right;font-size:12px">Ranked by ROI</span></h2><div class="card" id="board"></div>
+<h2>Performance Standards</h2><div class="card"><div class="muted">FLAT 1-UNIT STAKING</div><p>All ROI and Hit Rate statistics are computed using strictly flat 1-unit stakes.</p><span class="muted">Qualification</span><b class="gold" style="float:right">20+ Slips</b></div>
+<div class="card"><div class="muted">AI STATISTICAL ESTIMATES</div><p>Golden Odds AI is an algorithmic model based on historical Tanzanian & international football metrics.</p><span class="muted">Model Status</span><b class="gold" style="float:right">Read-Only</b></div>
+</section>
+<!-- ACCOUNT -->
+<section id="account" class="hidden"><h1>Account & Sign-Up</h1><br><div class="crown" style="border-radius:12px">♛</div>
+<h2 style="font-size:32px">Golden Odds</h2><p class="muted">Read the Game. Beat the Odds. Informational football prediction slips, verified ROI rankings, and Tanzanian sportsbook booking codes with zero real-money wagering.</p>
+<div class="card"><h2 style="margin-top:0">Create Account</h2>
+<label>Display Name</label><input placeholder="e.g. Bongo Analyst"><label>Email</label><input placeholder="analyst@goldenodds.tz">
+<label>Password</label><input type="password" placeholder="Enter your password"><label>Confirm Password</label><input type="password" placeholder="Re-enter your password">
+<p><input type="checkbox" style="width:auto" id="age"> I confirm I am 18 years or older</p>
+<p><input type="checkbox" style="width:auto"> <b>Join as Competing Predictor (Challenger)</b><br><span class="muted">Submit your own pre-kickoff accumulator slips and rank on the verified ROI leaderboard.</span></p>
+<button class="btn" onclick="alert(document.getElementById('age').checked?'Account created. Welcome to Golden Odds!':'Confirm 18+ to continue')">Confirm 18+ to Continue</button></div>
+<div class="card"><b class="gold">Responsible Gaming Notice</b><p class="muted">18+ only. Predictions are informational and do not guarantee wins. Responsible gaming helpline (GBT Tanzania): 0800110051.</p></div>
+</section>
+<!-- COMPOSE -->
+<section id="compose" class="hidden"><header><button class="btn" style="width:auto;padding:9px 14px;border-radius:20px" onclick="show('home')">Cancel</button><h1>Compose Slip</h1><span></span></header>
+<div class="gold" style="font-weight:800;font-size:13px">ACCUMULATOR ODDS <span class="badge" style="float:right;color:#f5c542" id="legsBadge">2 LEGS</span></div>
+<div class="odds" style="font-size:44px" id="accOdds">3.85</div><p class="muted">Combined Odds · Football Only</p>
+<label>SLIP DETAILS</label><input id="slipTitle" placeholder="Slip title">
+<div style="display:flex;justify-content:space-between"><b class="muted">MATCH LEGS</b><a class="gold" onclick="addLeg()">+ Add Leg</a></div><div id="legs"></div>
+<label>BOOKMAKER CODES</label><div class="card"><p>betPawa <input placeholder="Booking Code"></p><p>SportyBet <input placeholder="Booking Code"></p><p>Meridianbet <input placeholder="Booking Code"></p><p>GSB <input placeholder="Booking Code"></p></div>
+<button class="btn" style="background:#f5c542;color:#000" onclick="publish()">Publish Slip</button>
+</section>
+</div>
+<nav><button id="n-home" class="on" onclick="show('home')">⌂<br>Home</button><button id="n-live" onclick="show('live')">📈<br>Live Stats</button><button id="n-ranks" onclick="show('ranks')">↗<br>Ranks</button><button id="n-account" onclick="show('account')">👤<br>Account</button><button class="plus" onclick="show('compose')">+</button></nav>
+<script>
+let slips=[
+{name:'Coach Nelly Tipster',role:'Founder Tipster',time:'In 17h 43m',title:'Coastal Fortress Under 2.5 Multi',odds:3.10,legs:3,code:'PAWA-8831'},
+{name:'Golden Odds AI',role:'Statistical Model (Read-Only)',time:'In 23h 13m',title:'AI High-Confidence Home Wins',odds:3.85,legs:3,code:'PAWA-2234',ai:1},
+{name:'Golden Odds AI',role:'Statistical Model (Read-Only)',time:'In 2d 0h',title:'Algorithmic BTTS Weekend Slate',odds:4.15,legs:4,code:'PAWA-7788',ai:1},
+{name:'Juma The Analyst',role:'Human Challenger',time:'In 2d 19h',title:'Challenger Safe Treble Multi',odds:2.75,legs:3,code:'PAWA-3312'}];
+function renderSlips(){document.getElementById('slips').innerHTML=slips.map(s=>`<div class="card ${s.ai?'ai':''}"><span class="time">◷ ${s.time}</span><b>${s.name}</b><div class="${s.ai?'green':'gold'}" style="font-size:12px">${s.role}</div><div class="title">${s.title}</div>${s.ai?'<div class="note">✦ Statistical estimate based on expected goals xG & historical form.</div><br>':''}<div class="box"><span class="muted">TOTAL ODDS<div class="odds">${s.odds.toFixed(2)}</div></span><span class="muted">LEGS<div style="color:#fff;font-weight:800;margin-top:8px">${s.legs} Matches</div></span><span class="muted">DISCUSSION<div style="color:#fff;margin-top:8px">💬 0</div></span></div><p class="muted">Booking Codes: <span class="code">betPawa: ${s.code} ⧉</span><span class="code">SportyBet: SB-${s.code.slice(5)}</span></p>${betButtons(s.code)}</div>`).join('')}
+let board=[['Coach Magazi Tipster','FOUNDER 96/142 won','68%','+24.8%'],['Coach Nelly Tipster','FOUNDER 82/128 won','64%','+21.4%'],['Golden Odds AI','AI BOT 192/310 won','62%','+18.2%'],['Juma The Analyst','CHALLENGER 28/48 won','58%','+15.6%'],['Zuberi Form Guide','CHALLENGER 18/34 won','54%','+9.8%'],['Baraka Tactical','CHALLENGER 11/25 won','44%','-4.2%']];
+document.getElementById('board').innerHTML=board.map((b,i)=>`<div class="rank"><span class="gold">${i+1}</span><b>${b[0]}<div class="muted" style="font-size:11px">${b[1]}</div></b><span>${b[2]}</span><span class="${b[3][0]=='+'?'green':''}" style="color:${b[3][0]=='-'?'#ff7777':''}">${b[3]} ›</span></div>`).join('');
+function show(id){['home','live','ranks','account','compose'].forEach(x=>document.getElementById(x).classList.toggle('hidden',x!=id));
+['home','live','ranks','account'].forEach(x=>document.getElementById('n-'+x).classList.toggle('on',x==id));window.scrollTo(0,0)}
+let legs=[{f:'',m:'Home Win',o:1.95},{f:'',m:'Over 2.5 Goals',o:1.97}];
+function renderLegs(){document.getElementById('legs').innerHTML=legs.map((l,i)=>`<div class="card"><b class="gold">Leg #${i+1}</b><span style="float:right" onclick="legs.splice(${i},1);renderLegs()">🗑</span><br><label>Fixture</label><input placeholder="Fixture (Home vs Away)" value="${l.f}" oninput="legs[${i}].f=this.value"><label>Market & Selection</label><input value="${l.m}" oninput="legs[${i}].m=this.value"><label>Odds</label><input type="number" step="0.01" value="${l.o}" oninput="legs[${i}].o=parseFloat(this.value)||1;calc()"></div>`).join('');calc()}
+function calc(){let t=legs.reduce((a,l)=>a*l.o,1);document.getElementById('accOdds').textContent=t.toFixed(2);document.getElementById('legsBadge').textContent=legs.length+' LEGS'}
+function addLeg(){legs.push({f:'',m:'BTTS Yes',o:1.80});renderLegs()}
+function publish(){let t=document.getElementById('slipTitle').value||'My Football Slip';let total=legs.reduce((a,l)=>a*l.o,1);
+slips.unshift({name:'You',role:'Challenger Tipster',time:'Just now',title:t,odds:total,legs:legs.length,code:'PAWA-'+Math.floor(1000+Math.random()*9000)});renderSlips();show('home');alert('Slip published at top of Upcoming Slips!')}
+
+let dayLegsData=[
+{m:'Simba SC vs Young Africans',sel:'Under 2.5 Goals',o:1.65,l:'Tanzanian Premier League'},
+{m:'Arsenal vs Chelsea',sel:'Arsenal Win',o:2.10,l:'Premier League'},
+{m:'Real Madrid vs Sevilla',sel:'Over 2.5 Goals',o:1.85,l:'La Liga'}];
+function renderDay(){
+document.getElementById('dayDate').textContent='Made by Golden Odds for '+new Date().toLocaleDateString('en-GB',{weekday:'long',day:'numeric',month:'long',year:'numeric'});
+document.getElementById('dayLegs').innerHTML=dayLegsData.map((t,i)=>`<div style="background:#1a1a1a;border-radius:10px;padding:12px;margin:8px 0;display:flex;justify-content:space-between"><span><b>${i+1}. ${t.m}</b><br><span class="muted">${t.l} · ${t.sel}</span></span><span class="odds" style="font-size:18px">${t.o.toFixed(2)}</span></div>`).join('');
+let total=dayLegsData.reduce((a,t)=>a*t.o,1);
+document.getElementById('dayTotal').textContent=total.toFixed(2);
+document.getElementById('dayRet').textContent='TZS '+Math.round(2000*total).toLocaleString();
+}
+function copyDay(){let total=dayLegsData.reduce((a,t)=>a*t.o,1);
+let txt='♛ GOLDEN ODDS SLIP OF THE DAY\n'+dayLegsData.map((t,i)=>`${i+1}. ${t.m} - ${t.sel} @ ${t.o}`).join('\n')+'\nTotal Odds: '+total.toFixed(2)+'\nbetPawa: GOLD-DAY1';
+if(navigator.clipboard)navigator.clipboard.writeText(txt);alert(txt)}
+
+const BOOKIES=[
+{name:'betPawa',url:'https://www.betpawa.co.tz/sports',param:'bookingCode'},
+{name:'SportyBet',url:'https://www.sportybet.com/tz/',param:'shareCode'},
+{name:'Meridianbet',url:'https://meridianbet.co.tz/en/sports',param:'bookingCode'},
+{name:'GSB',url:'https://gsb.co.tz/sports',param:'bookingCode'},
+{name:'MSport',url:'https://www.msport.com/tz/',param:'shareCode'},
+{name:'Premier Bet',url:'https://www.premierbet.co.tz/',param:'bookingCode'},
+{name:'Betway TZ',url:'https://www.betway.co.tz/sport/soccer',param:'bookingCode'},
+{name:'Wasafibet',url:'https://wasafibet.co.tz/',param:'bookingCode'}];
+function betButtons(code){return `<div class="betgrid">${BOOKIES.map((b,i)=>`<button onclick="betNow(${i},'${code}')">Bet on <span>${b.name}</span> ↗</button>`).join('')}</div>`}
+function betNow(i,code){
+  const b=BOOKIES[i];
+  if(navigator.clipboard)navigator.clipboard.writeText(code);
+  const link=b.url+(b.url.includes('?')?'&':'?')+b.param+'='+encodeURIComponent(code);
+  window.open(link,'_blank');
+}
+document.getElementById('dayBetButtons').innerHTML=betButtons('GOLD-DAY1');
+renderDay();
+renderSlips();renderLegs();
+</script></body></html>

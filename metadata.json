@@ -1,0 +1,6 @@
+{
+  "name": "GOLDENODDS",
+  "description": "Read the Game. Beat the Odds. Football predictions, verified tipster ROI rankings, live match momentum, and Tanzanian bookmaker booking codes.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

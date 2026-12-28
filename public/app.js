@@ -1,0 +1,1537 @@
+// GOLDENODDS Web & iOS PWA — shared One Account backend with Android app.
+import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.5/firebase-app.js";
+import {
+  createUserWithEmailAndPassword,
+  getAuth,
+  GoogleAuthProvider,
+  isSignInWithEmailLink,
+  onAuthStateChanged,
+  RecaptchaVerifier,
+  sendPasswordResetEmail,
+  sendSignInLinkToEmail,
+  signInWithEmailAndPassword,
+  signInWithEmailLink,
+  signInWithPhoneNumber,
+  signInWithPopup,
+  signOut
+} from "https://www.gstatic.com/firebasejs/10.12.5/firebase-auth.js";
+import {
+  addDoc,
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  initializeFirestore,
+  limit,
+  onSnapshot,
+  orderBy,
+  query,
+  serverTimestamp,
+  setDoc,
+  where
+} from "https://www.gstatic.com/firebasejs/10.12.5/firebase-firestore.js";
+
+import {
+  ADMIN_EMAILS,
+  BOOKIES,
+  DATABASE_ID,
+  DEFAULT_BOOKIE,
+  eatDateKey,
+  findBookie,
+  FIREBASE_CONFIG,
+  GENERIC_SLIP_ERROR,
+  safeId,
+  SITE_ORIGIN,
+  SLIP_PROXY_BASE_URL
+} from "./config.js";
+import { clear, copyText, el, fmtDate, fmtOdds, fmtTzs, openExternal, showToast } from "./dom.js";
+import { fetchLiveMatches, mapManualFixtureToLive } from "./live-feed.js";
+import {
+  bookSelectionsViaBackend,
+  consumeGuestQuota,
+  convertSlipViaBackend,
+  downloadSlipImage,
+  enrichSlipWithLive,
+  formatSlipShareText,
+  getGuestQuotaRemaining,
+  parseSlipInput,
+  viewSlipViaBackend
+} from "./slip-service.js";
+import {
+  renderAccount,
+  renderAdminSystem,
+  renderCompose,
+  renderConverter,
+  renderHome,
+  renderLive,
+  renderMyAccaContent,
+  renderMySlips,
+  renderPasteSlip,
+  renderTipsters
+} from "./views.js";
+
+const fbApp = initializeApp(FIREBASE_CONFIG);
+const auth = getAuth(fbApp);
+const db = initializeFirestore(fbApp, {}, DATABASE_ID);
+
+// ---------- Device Identity ----------
+function getOrCreateDeviceId() {
+  let id = localStorage.getItem("go_device_id");
+  if (!id) {
+    id = "web_" + Math.random().toString(36).slice(2, 12) + "_" + Date.now().toString(36);
+    localStorage.setItem("go_device_id", id);
+  }
+  return id;
+}
+
+function detectDeviceName() {
+  const ua = navigator.userAgent || "";
+  if (/iPhone/i.test(ua)) return "iPhone Safari";
+  if (/iPad/i.test(ua)) return "iPad Safari";
+  if (/Android/i.test(ua)) return "Android Browser";
+  if (/Mac/i.test(ua)) return "Mac Browser";
+  if (/Win/i.test(ua)) return "Windows Browser";
+  if (/Linux/i.test(ua)) return "Linux Browser";
+  return "Web Browser";
+}
+
+function isIosSafariNotStandalone() {
+  const ua = navigator.userAgent || "";
+  const isIos = /iPhone|iPad|iPod/i.test(ua) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+  const isSafari = /Safari/i.test(ua) && !/CriOS|FxiOS|EdgiOS/i.test(ua);
+  const standalone = window.matchMedia("(display-mode: standalone)").matches || window.navigator.standalone === true;
+  return isIos && isSafari && !standalone;
+}
+
+function loadLocalAcca() {
+  try {
+    const raw = JSON.parse(localStorage.getItem("go_active_acca") || "null");
+    if (raw && Array.isArray(raw.legs)) {
+      return {
+        legs: raw.legs,
+        stakeTzs: Number(raw.stakeTzs) || 2000,
+        defaultBookie: raw.defaultBookie || DEFAULT_BOOKIE
+      };
+    }
+  } catch {}
+  return { legs: [], stakeTzs: 2000, defaultBookie: DEFAULT_BOOKIE };
+}
+
+function saveLocalAcca() {
+  try {
+    localStorage.setItem(
+      "go_active_acca",
+      JSON.stringify({ legs: state.legs, stakeTzs: state.stakeTzs, defaultBookie: state.defaultBookie })
+    );
+  } catch {}
+}
+
+// ---------- App State ----------
+const localDraft = loadLocalAcca();
+const state = {
+  route: "/",
+  slipRouteParams: null,
+  user: null,
+  profile: null,
+  deviceId: getOrCreateDeviceId(),
+  deviceName: detectDeviceName(),
+  defaultBookie: localDraft.defaultBookie,
+  legs: localDraft.legs,
+  stakeTzs: localDraft.stakeTzs,
+  publicSlips: [],
+  tipsters: [],
+  notifications: [],
+  trendingSlips: [],
+  manualFixtures: [],
+  liveApiMatches: [],
+  liveMatches: [],
+  liveDayOffset: 0,
+  liveLeagueFilter: "All",
+  liveSearch: "",
+  liveLoading: false,
+  liveUpdatedAt: 0,
+  liveOffline: false,
+  homeSearch: "",
+  mySlips: [],
+  savedAccas: [],
+  savedSlips: [],
+  favourites: [],
+  followedTipsters: [],
+  convertedCodes: [],
+  history: [],
+  devices: [],
+  likedSlipIds: new Set(),
+  pasteRaw: "",
+  pasteBookie: localDraft.defaultBookie,
+  pasteLoading: false,
+  pasteError: "",
+  activePastedSlip: null,
+  activeConversions: {},
+  convertingTo: "",
+  guestRemaining: getGuestQuotaRemaining(),
+  convInput: "",
+  convFromBookie: "SportyBet TZ",
+  convToBookie: "1xBet TZ",
+  convLoading: false,
+  convResult: null,
+  authTab: "email",
+  ageOk: false,
+  authError: "",
+  authNotice: "",
+  phonePending: false,
+  systemMetrics: null,
+  modal: null,
+  deferredPrompt: null,
+  readNotifsAt: Number(localStorage.getItem("go_notif_read_at") || 0)
+};
+
+let userUnsubs = [];
+let phoneConfirmation = null;
+let recaptchaVerifier = null;
+let ownDeviceSeen = false;
+let localAccaUpdatedAt = 0;
+let stakeSyncTimer = null;
+let liveRefreshTimer = null;
+
+// ---------- Route Metadata & History API Router ----------
+const ROUTE_META = {
+  "/": ["GOLDENODDS — Read the Game. Beat the Odds.", "Daily football slips, live scores, tipster rankings, My Acca, Paste Slip viewer, and booking code converter."],
+  "/live": ["Live Stats — GOLDENODDS", "Today's live football scores across Tanzania, Premier League, La Liga, Serie A, Bundesliga, Champions League, and Africa."],
+  "/paste-slip": ["Paste Slip / Weka Code — GOLDENODDS", "Paste any booking link or code across SportyBet TZ, 1xBet TZ, Melbet, BetWinner, MSport, and Betway to inspect legs and convert."],
+  "/converter": ["Slip Code Converter — GOLDENODDS", "Convert booking codes cleanly between SportyBet TZ, 1xBet TZ, Melbet, BetWinner, MSport, and Betway."],
+  "/ranks": ["Tipsters & Ranks — GOLDENODDS", "Ranked football tipsters, statistical picks, and Challengers ordered by verified ROI."],
+  "/tipsters": ["Tipsters & Ranks — GOLDENODDS", "Ranked football tipsters, statistical picks, and Challengers ordered by verified ROI."],
+  "/my-slips": ["My Slips — GOLDENODDS", "Your published slips, saved accas, saved pasted slips, favourites, followed tipsters, and history synced with Android."],
+  "/compose": ["Compose Slip — GOLDENODDS", "Publish a new football slip live to both Android and Web feeds."],
+  "/account": ["One Account — GOLDENODDS", "Sign in with email or phone +255 to sync your profile, slips, My Acca, and devices across Android, Web, and iOS."],
+  "/admin/system": ["System Status — GOLDENODDS", "Service status and daily usage metrics."]
+};
+
+function parseRoute(pathname) {
+  const clean = (pathname || "/").replace(/\/+$/, "") || "/";
+  const slipMatch = clean.match(/^\/slip\/([^/]+)\/([^/]+)$/i);
+  if (slipMatch) {
+    return {
+      route: "/paste-slip",
+      slipParams: {
+        bookieKey: decodeURIComponent(slipMatch[1]),
+        code: decodeURIComponent(slipMatch[2]).toUpperCase()
+      }
+    };
+  }
+  if (clean === "/tipsters") return { route: "/ranks", slipParams: null };
+  if (ROUTE_META[clean]) return { route: clean, slipParams: null };
+  return { route: "/", slipParams: null };
+}
+
+function updateSeoForRoute(route, slipParams) {
+  const [title, desc] = slipParams
+    ? [`${findBookie(slipParams.bookieKey).short} Slip ${slipParams.code} — GOLDENODDS`, `View legs, live status, and convert booking code ${slipParams.code} on GOLDENODDS.`]
+    : ROUTE_META[route] || ROUTE_META["/"];
+  document.title = title;
+  const metaDesc = document.querySelector('meta[name="description"]');
+  if (metaDesc) metaDesc.setAttribute("content", desc);
+  const canon = document.getElementById("canonical-link");
+  const path = slipParams ? `/slip/${encodeURIComponent(slipParams.bookieKey)}/${encodeURIComponent(slipParams.code)}` : route;
+  if (canon) canon.setAttribute("href", `${SITE_ORIGIN}${path}`);
+}
+
+function go(path, replace = false) {
+  const parsed = parseRoute(path);
+  state.route = parsed.route;
+  state.slipRouteParams = parsed.slipParams;
+  state.modal = null;
+  if (replace) history.replaceState({}, "", path);
+  else if (location.pathname !== path) history.pushState({}, "", path);
+  updateSeoForRoute(parsed.route, parsed.slipParams);
+  render();
+  window.scrollTo({ top: 0, behavior: "auto" });
+
+  if (parsed.slipParams) {
+    const b = findBookie(parsed.slipParams.bookieKey);
+    state.pasteBookie = b.name;
+    state.pasteRaw = parsed.slipParams.code;
+    viewPastedSlip(false);
+  }
+  if (parsed.route === "/admin/system") {
+    refreshSystemMetrics();
+  }
+}
+
+window.addEventListener("popstate", () => {
+  const parsed = parseRoute(location.pathname);
+  state.route = parsed.route;
+  state.slipRouteParams = parsed.slipParams;
+  updateSeoForRoute(parsed.route, parsed.slipParams);
+  render();
+});
+
+// ---------- Live Fixtures Merge ----------
+function rebuildLiveMatches() {
+  const manual = state.liveDayOffset === 0 ? state.manualFixtures : [];
+  state.liveMatches = [...manual, ...state.liveApiMatches];
+  if (state.activePastedSlip) {
+    state.activePastedSlip = enrichSlipWithLive(state.activePastedSlip, state.liveMatches);
+  }
+}
+
+async function refreshLive(showMsg = false) {
+  state.liveLoading = true;
+  if (state.route === "/live") render();
+  const res = await fetchLiveMatches(state.liveDayOffset);
+  state.liveApiMatches = res.matches || [];
+  state.liveUpdatedAt = res.updatedAt || Date.now();
+  state.liveOffline = Boolean(res.isOffline);
+  state.liveLoading = false;
+  rebuildLiveMatches();
+  render();
+  if (showMsg) {
+    showToast(res.isOffline ? "Showing cached live fixtures (offline)." : `Updated ${state.liveMatches.length} matches.`);
+  }
+}
+
+// ---------- Firestore Sync Helpers ----------
+function clearUserListeners() {
+  userUnsubs.forEach((fn) => {
+    try { fn(); } catch {}
+  });
+  userUnsubs = [];
+  ownDeviceSeen = false;
+}
+
+async function ensureUserProfile(user) {
+  const ref = doc(db, "users", user.uid);
+  try {
+    const snap = await getDoc(ref);
+    if (!snap.exists()) {
+      const isFounder = user.emailVerified && ADMIN_EMAILS.has(String(user.email || "").toLowerCase());
+      await setDoc(ref, {
+        uid: user.uid,
+        name: user.displayName || (user.email ? user.email.split("@")[0] : "GOLDENODDS Member"),
+        email: user.email || "",
+        phone: user.phoneNumber || "",
+        role: isFounder ? "founder" : "user",
+        defaultBookie: state.defaultBookie || DEFAULT_BOOKIE,
+        ageConfirmed18: true,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp()
+      });
+    }
+  } catch {}
+}
+
+async function registerThisDevice(user) {
+  try {
+    await setDoc(
+      doc(db, "users", user.uid, "devices", state.deviceId),
+      {
+        deviceId: state.deviceId,
+        deviceName: state.deviceName,
+        platform: /iPhone|iPad|iPod/i.test(navigator.userAgent || "") ? "ios-web" : "web",
+        lastActiveAt: serverTimestamp()
+      },
+      { merge: true }
+    );
+  } catch {}
+}
+
+async function logHistory(type, title, meta = "") {
+  if (!state.user) return;
+  try {
+    await addDoc(collection(db, "users", state.user.uid, "history"), {
+      type,
+      title,
+      meta,
+      createdAt: serverTimestamp()
+    });
+  } catch {}
+}
+
+async function pushActiveAccaToCloud() {
+  saveLocalAcca();
+  if (!state.user) return;
+  localAccaUpdatedAt = Date.now();
+  try {
+    await setDoc(doc(db, "users", state.user.uid, "active_acca", "current"), {
+      legs: state.legs.slice(0, 30),
+      stakeTzs: Number(state.stakeTzs) || 2000,
+      defaultBookie: state.defaultBookie || DEFAULT_BOOKIE,
+      updatedByDeviceId: state.deviceId,
+      updatedAt: serverTimestamp()
+    });
+  } catch {}
+}
+
+function attachUserListeners(user) {
+  clearUserListeners();
+
+  // Profile
+  userUnsubs.push(
+    onSnapshot(doc(db, "users", user.uid), (snap) => {
+      if (!snap.exists()) return;
+      state.profile = snap.data();
+      if (state.profile?.defaultBookie) {
+        state.defaultBookie = state.profile.defaultBookie;
+        saveLocalAcca();
+      }
+      render();
+    }, () => {})
+  );
+
+  // Active My Acca (echo-guarded two-way sync with Android)
+  userUnsubs.push(
+    onSnapshot(doc(db, "users", user.uid, "active_acca", "current"), (snap) => {
+      if (!snap.exists()) return;
+      const d = snap.data() || {};
+      if (d.updatedByDeviceId === state.deviceId && Date.now() - localAccaUpdatedAt < 5000) return;
+      if (Array.isArray(d.legs)) state.legs = d.legs;
+      if (Number.isFinite(Number(d.stakeTzs))) state.stakeTzs = Number(d.stakeTzs);
+      if (d.defaultBookie) state.defaultBookie = d.defaultBookie;
+      saveLocalAcca();
+      render();
+    }, () => {})
+  );
+
+  // Devices + Remote Logout Revocation
+  userUnsubs.push(
+    onSnapshot(collection(db, "users", user.uid, "devices"), (snap) => {
+      const list = snap.docs.map((d) => ({ deviceId: d.id, ...d.data() }));
+      state.devices = list;
+      const hasSelf = list.some((d) => d.deviceId === state.deviceId);
+      if (hasSelf) ownDeviceSeen = true;
+      else if (ownDeviceSeen && state.user) {
+        showToast("This device was logged out from another device.");
+        signOut(auth).catch(() => {});
+        return;
+      }
+      render();
+    }, () => {})
+  );
+
+  // Saved Accas
+  userUnsubs.push(
+    onSnapshot(query(collection(db, "my_accas"), where("userId", "==", user.uid)), (snap) => {
+      state.savedAccas = snap.docs
+        .map((d) => ({ id: d.id, ...d.data() }))
+        .sort((a, b) => (b.createdAt?.toMillis?.() || 0) - (a.createdAt?.toMillis?.() || 0));
+      render();
+    }, () => {})
+  );
+
+  // Published Slips
+  userUnsubs.push(
+    onSnapshot(query(collection(db, "slips"), where("userId", "==", user.uid)), (snap) => {
+      state.mySlips = snap.docs
+        .map((d) => ({ id: d.id, ...d.data() }))
+        .sort((a, b) => (b.createdAt?.toMillis?.() || 0) - (a.createdAt?.toMillis?.() || 0));
+      render();
+    }, () => {})
+  );
+
+  // Saved Pasted Slips
+  userUnsubs.push(
+    onSnapshot(collection(db, "users", user.uid, "saved_slips"), (snap) => {
+      state.savedSlips = snap.docs
+        .map((d) => ({ id: d.id, ...d.data() }))
+        .sort((a, b) => (b.savedAt?.toMillis?.() || 0) - (a.savedAt?.toMillis?.() || 0));
+      render();
+    }, () => {})
+  );
+
+  // Favourites
+  userUnsubs.push(
+    onSnapshot(collection(db, "users", user.uid, "favourites"), (snap) => {
+      state.favourites = snap.docs.map((d) => ({ favId: d.id, ...d.data() }));
+      render();
+    }, () => {})
+  );
+
+  // Followed Tipsters
+  userUnsubs.push(
+    onSnapshot(collection(db, "follows"), (snap) => {
+      state.followedTipsters = snap.docs
+        .map((d) => ({ id: d.id, ...d.data() }))
+        .filter((f) => f.userId === user.uid);
+      render();
+    }, () => {})
+  );
+
+  // Likes
+  userUnsubs.push(
+    onSnapshot(query(collection(db, "likes"), where("userId", "==", user.uid)), (snap) => {
+      state.likedSlipIds = new Set(snap.docs.map((d) => d.data()?.slipId).filter(Boolean));
+      render();
+    }, () => {})
+  );
+
+  // Converted Codes
+  userUnsubs.push(
+    onSnapshot(collection(db, "users", user.uid, "converted_codes"), (snap) => {
+      state.convertedCodes = snap.docs
+        .map((d) => ({ id: d.id, ...d.data() }))
+        .sort((a, b) => (b.createdAt?.toMillis?.() || 0) - (a.createdAt?.toMillis?.() || 0));
+      render();
+    }, () => {})
+  );
+
+  // History
+  userUnsubs.push(
+    onSnapshot(
+      query(collection(db, "users", user.uid, "history"), orderBy("createdAt", "desc"), limit(30)),
+      (snap) => {
+        state.history = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+        render();
+      },
+      () => {}
+    )
+  );
+}
+
+// ---------- Public Real-Time Listeners ----------
+function attachPublicListeners() {
+  onSnapshot(
+    query(collection(db, "slips"), orderBy("createdAt", "desc"), limit(40)),
+    (snap) => {
+      state.publicSlips = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+      render();
+    },
+    () => {}
+  );
+
+  onSnapshot(collection(db, "tipsters"), (snap) => {
+    state.tipsters = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+    render();
+  }, () => {});
+
+  onSnapshot(
+    query(collection(db, "notifications"), orderBy("createdAt", "desc"), limit(20)),
+    (snap) => {
+      state.notifications = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+      updateHeaderAndNav();
+    },
+    () => {}
+  );
+
+  onSnapshot(
+    query(collection(db, "pasted_slips"), orderBy("viewCount", "desc"), limit(5)),
+    (snap) => {
+      state.trendingSlips = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+      renderRightPanel();
+    },
+    () => {}
+  );
+
+  onSnapshot(collection(db, "cached_fixtures"), (snap) => {
+    state.manualFixtures = snap.docs
+      .map((d) => ({ id: d.id, ...d.data() }))
+      .filter((f) => String(f.league || "").toLowerCase().includes("tanzania") || f.isManualTanzania === true)
+      .map(mapManualFixtureToLive);
+    rebuildLiveMatches();
+    render();
+  }, () => {});
+}
+
+// ---------- Slip & Converter Actions ----------
+async function viewPastedSlip(forceRefresh = false) {
+  const parsed = parseSlipInput(state.pasteRaw, state.pasteBookie);
+  if (!parsed || !parsed.code) {
+    state.pasteError = "Paste a valid booking link or code.";
+    render();
+    return;
+  }
+  if (!state.user && getGuestQuotaRemaining() <= 0) {
+    state.pasteError = "Daily guest limit reached (5/5). Sign in for unlimited slip views.";
+    render();
+    return;
+  }
+
+  state.pasteBookie = parsed.bookie.name;
+  state.pasteLoading = true;
+  state.pasteError = "";
+  state.activeConversions = {};
+  render();
+
+  const res = await viewSlipViaBackend({
+    db,
+    getDoc,
+    doc,
+    bookie: parsed.bookie,
+    code: parsed.code,
+    country: parsed.country,
+    forceRefresh
+  });
+
+  state.pasteLoading = false;
+  if (!res.ok) {
+    state.pasteError = res.error || GENERIC_SLIP_ERROR;
+    render();
+    return;
+  }
+
+  if (!state.user) {
+    consumeGuestQuota();
+    state.guestRemaining = getGuestQuotaRemaining();
+  }
+
+  state.activePastedSlip = enrichSlipWithLive(res.slip, state.liveMatches);
+  logHistory("view_slip", `Viewed ${parsed.bookie.short} ${parsed.code}`, `${(res.slip.legs || []).length} legs`);
+  render();
+}
+
+async function convertActiveSlip(targetBookie) {
+  const slip = state.activePastedSlip;
+  if (!slip) return;
+  if (!state.user && getGuestQuotaRemaining() <= 0) {
+    showToast("Sign in for unlimited conversions.");
+    return go("/account");
+  }
+  state.convertingTo = targetBookie.name;
+  render();
+  const fromB = findBookie(slip.bookmakerKey || slip.bookmakerName);
+  const res = await convertSlipViaBackend({
+    db,
+    getDoc,
+    doc,
+    fromBookie: fromB,
+    toBookie: targetBookie,
+    code: slip.code,
+    country: slip.country || "tz"
+  });
+  state.convertingTo = "";
+  state.activeConversions[targetBookie.name] = res;
+  if (res.ok) {
+    if (!state.user) {
+      consumeGuestQuota();
+      state.guestRemaining = getGuestQuotaRemaining();
+    } else {
+      try {
+        await addDoc(collection(db, "users", state.user.uid, "converted_codes"), {
+          fromBookie: fromB.name,
+          toBookie: targetBookie.name,
+          sourceCode: slip.code,
+          convertedCode: res.code,
+          totalOdds: res.totalOdds,
+          createdAt: serverTimestamp()
+        });
+      } catch {}
+      logHistory("convert", `${fromB.short} ${slip.code} → ${targetBookie.short} ${res.code}`);
+    }
+    showToast(`Converted to ${targetBookie.short}: ${res.code}`);
+  } else {
+    showToast(res.error || GENERIC_SLIP_ERROR);
+  }
+  render();
+}
+
+async function runStandaloneConvert() {
+  const parsed = parseSlipInput(state.convInput, state.convFromBookie);
+  if (!parsed || !parsed.code) return showToast("Enter a valid booking code or link.");
+  if (!state.user && getGuestQuotaRemaining() <= 0) {
+    showToast("Sign in for unlimited conversions.");
+    return go("/account");
+  }
+  const fromB = parsed.autoDetected ? parsed.bookie : findBookie(state.convFromBookie);
+  const toB = findBookie(state.convToBookie);
+  if (fromB.key === toB.key) return showToast("Choose a different target bookie.");
+
+  state.convFromBookie = fromB.name;
+  state.convLoading = true;
+  state.convResult = null;
+  render();
+
+  const res = await convertSlipViaBackend({
+    db,
+    getDoc,
+    doc,
+    fromBookie: fromB,
+    toBookie: toB,
+    code: parsed.code,
+    country: parsed.country || "tz"
+  });
+  state.convLoading = false;
+  state.convResult = res;
+
+  if (res.ok) {
+    if (!state.user) {
+      consumeGuestQuota();
+      state.guestRemaining = getGuestQuotaRemaining();
+    } else {
+      try {
+        await addDoc(collection(db, "users", state.user.uid, "converted_codes"), {
+          fromBookie: fromB.name,
+          toBookie: toB.name,
+          sourceCode: parsed.code,
+          convertedCode: res.code,
+          totalOdds: res.totalOdds,
+          createdAt: serverTimestamp()
+        });
+      } catch {}
+      logHistory("convert", `${fromB.short} ${parsed.code} → ${toB.short} ${res.code}`);
+    }
+  }
+  render();
+}
+
+async function refreshSystemMetrics() {
+  if (!state.user) return;
+  try {
+    const token = await state.user.getIdToken();
+    const res = await fetch(`${SLIP_PROXY_BASE_URL}/systemStatus`, {
+      headers: { Authorization: `Bearer ${token}` }
+    });
+    if (res.ok) {
+      state.systemMetrics = await res.json();
+      render();
+      return;
+    }
+  } catch {}
+  try {
+    const d = eatDateKey(0);
+    const isoDay = `${d.slice(0, 4)}-${d.slice(4, 6)}-${d.slice(6, 8)}`;
+    const snap = await getDoc(doc(db, "system_metrics", isoDay));
+    state.systemMetrics = snap.exists()
+      ? snap.data()
+      : { online: false, creditsRemaining: null, viewsToday: 0, conversionsToday: 0 };
+  } catch {
+    state.systemMetrics = { online: false, creditsRemaining: null, viewsToday: 0, conversionsToday: 0 };
+  }
+  render();
+}
+
+// ---------- Actions Bound to Views ----------
+const actions = {
+  go,
+  refreshLive,
+  refreshSystemMetrics,
+
+  setHomeSearch(v) {
+    state.homeSearch = v;
+    render();
+  },
+  setLiveDay(off) {
+    state.liveDayOffset = off;
+    refreshLive(false);
+  },
+  setLiveSearch(v) {
+    state.liveSearch = v;
+    render();
+  },
+  setLiveLeague(name) {
+    state.liveLeagueFilter = name;
+    render();
+  },
+
+  toggleLeg(leg) {
+    const idx = state.legs.findIndex((l) => l.id === leg.id);
+    if (idx >= 0) state.legs.splice(idx, 1);
+    else state.legs.push(leg);
+    pushActiveAccaToCloud();
+    render();
+  },
+  removeLeg(id) {
+    state.legs = state.legs.filter((l) => l.id !== id);
+    pushActiveAccaToCloud();
+    render();
+  },
+  clearAcca() {
+    state.legs = [];
+    pushActiveAccaToCloud();
+    render();
+  },
+  setStake(val, shouldSync = true) {
+    state.stakeTzs = val;
+    saveLocalAcca();
+    clearTimeout(stakeSyncTimer);
+    if (shouldSync) {
+      pushActiveAccaToCloud();
+    } else {
+      stakeSyncTimer = setTimeout(() => pushActiveAccaToCloud(), 700);
+    }
+  },
+  async setDefaultBookie(name) {
+    state.defaultBookie = name;
+    pushActiveAccaToCloud();
+    if (state.user) {
+      try {
+        await setDoc(doc(db, "users", state.user.uid), { defaultBookie: name, updatedAt: serverTimestamp() }, { merge: true });
+      } catch {}
+    }
+    showToast(`Default bookie: ${name}`);
+    render();
+  },
+  async betMyAcca(bookie) {
+    if (state.legs.length === 0) return showToast("Add at least one leg first.");
+    showToast(`Preparing ${bookie.short} slip...`);
+    const selections = state.legs.map((l) => ({
+      fixtureId: l.fixtureId,
+      match: l.matchLabel,
+      market: l.market,
+      selection: l.selection,
+      odds: l.odds
+    }));
+    const booked = await bookSelectionsViaBackend(bookie, selections, "tz");
+    if (booked.ok && booked.code) {
+      copyText(booked.code, `${bookie.short} code copied: ${booked.code}`);
+      logHistory("bet_acca", `Booked ${bookie.short} ${booked.code}`, `${state.legs.length} legs`);
+      openExternal(bookie.deepLink(booked.code, "tz"));
+    } else {
+      showToast(`Could not auto-book code right now — opening ${bookie.short}.`);
+      openExternal(bookie.homeUrl);
+    }
+  },
+  async saveAcca() {
+    if (!state.user) {
+      showToast("Sign in to save your accumulator.");
+      return go("/account");
+    }
+    if (state.legs.length === 0) return;
+    const totalOdds = state.legs.reduce((a, l) => a * (Number(l.odds) || 1), 1);
+    const title = `My Acca (${state.legs.length} legs)`;
+    try {
+      await addDoc(collection(db, "my_accas"), {
+        userId: state.user.uid,
+        title,
+        legs: state.legs,
+        stakeTzs: state.stakeTzs,
+        totalOdds,
+        bookmaker: state.defaultBookie,
+        createdAt: serverTimestamp()
+      });
+      logHistory("save_acca", `Saved ${title}`, `${fmtOdds(totalOdds)}x`);
+      showToast("Acca saved & synced with Android!");
+    } catch {
+      showToast("Could not save acca.");
+    }
+  },
+  shareAcca() {
+    if (state.legs.length === 0) return;
+    const odds = state.legs.reduce((a, l) => a * (Number(l.odds) || 1), 1);
+    const lines = [
+      "GOLDENODDS MY ACCA",
+      ...state.legs.map((l, i) => `${i + 1}. ${l.matchLabel} · ${l.market}: ${l.selection} @ ${fmtOdds(l.odds)}`),
+      `Total Odds: ${fmtOdds(odds)}x | Est. Return: ${fmtTzs(Math.round(state.stakeTzs * odds))}`,
+      `${SITE_ORIGIN}/`,
+      "18+ Only | GBT Tanzania: 0800 110 051"
+    ];
+    openExternal("https://wa.me/?text=" + encodeURIComponent(lines.join("\n")));
+  },
+  loadSavedAcca(acca) {
+    state.legs = Array.isArray(acca.legs) ? acca.legs : [];
+    state.stakeTzs = Number(acca.stakeTzs) || 2000;
+    if (acca.bookmaker) state.defaultBookie = acca.bookmaker;
+    pushActiveAccaToCloud();
+    showToast("Acca loaded!");
+    state.modal = "acca";
+    render();
+  },
+  async deleteSavedAcca(id) {
+    try {
+      await deleteDoc(doc(db, "my_accas", id));
+      showToast("Saved acca removed.");
+    } catch {}
+  },
+
+  async toggleLikeSlip(slip) {
+    if (!state.user) {
+      showToast("Sign in to like slips.");
+      return go("/account");
+    }
+    const id = safeId(`${state.user.uid}_${slip.id}`);
+    try {
+      if (state.likedSlipIds.has(slip.id)) {
+        await deleteDoc(doc(db, "likes", id));
+      } else {
+        await setDoc(doc(db, "likes", id), { userId: state.user.uid, slipId: slip.id, createdAt: serverTimestamp() });
+      }
+    } catch {}
+  },
+  async toggleFav(favId, type, label, meta) {
+    if (!state.user) {
+      showToast("Sign in to save favourites.");
+      return go("/account");
+    }
+    const cleanId = safeId(favId);
+    const exists = state.favourites.some((f) => f.favId === cleanId);
+    try {
+      if (exists) {
+        await deleteDoc(doc(db, "users", state.user.uid, "favourites", cleanId));
+        showToast("Removed from favourites.");
+      } else {
+        await setDoc(doc(db, "users", state.user.uid, "favourites", cleanId), {
+          favId: cleanId,
+          type,
+          label,
+          meta,
+          createdAt: serverTimestamp()
+        });
+        showToast("Added to favourites!");
+      }
+    } catch {}
+  },
+  async toggleFollowTipster(tipsterId, tipsterName) {
+    if (!state.user) {
+      showToast("Sign in to follow tipsters.");
+      return go("/account");
+    }
+    const cleanId = safeId(`${state.user.uid}_${tipsterId}`);
+    const exists = state.followedTipsters.some((f) => f.tipsterId === tipsterId);
+    try {
+      if (exists) {
+        await deleteDoc(doc(db, "follows", cleanId));
+        showToast(`Unfollowed ${tipsterName || "tipster"}.`);
+      } else {
+        await setDoc(doc(db, "follows", cleanId), {
+          userId: state.user.uid,
+          tipsterId,
+          tipsterName: tipsterName || "Tipster",
+          createdAt: serverTimestamp()
+        });
+        showToast(`Following ${tipsterName || "tipster"}!`);
+      }
+    } catch {}
+  },
+
+  setPasteRaw(v) {
+    state.pasteRaw = v;
+    const p = parseSlipInput(v, state.pasteBookie);
+    if (p && p.autoDetected) state.pasteBookie = p.bookie.name;
+    render();
+  },
+  async pasteFromClipboard() {
+    try {
+      const txt = await navigator.clipboard.readText();
+      if (txt) {
+        actions.setPasteRaw(txt);
+        showToast("Pasted from clipboard.");
+      } else showToast("Clipboard is empty.");
+    } catch {
+      showToast("Long-press inside the box to paste.");
+    }
+  },
+  setPasteBookie(name) {
+    state.pasteBookie = name;
+    render();
+  },
+  viewPastedSlip,
+  clearActivePastedSlip() {
+    state.activePastedSlip = null;
+    state.activeConversions = {};
+    render();
+  },
+  removePastedLeg(idx) {
+    if (!state.activePastedSlip) return;
+    state.activePastedSlip.legs.splice(idx, 1);
+    render();
+  },
+  addPastedLegsToAcca(slip) {
+    const incoming = (slip.legs || []).map((l, i) => ({
+      id: safeId(`paste_${slip.code}_${i}_${l.matchTitle}`),
+      fixtureId: l.matchId || safeId(l.matchTitle),
+      matchLabel: l.matchTitle,
+      league: l.league || "Football",
+      market: l.market || "1X2",
+      selection: l.pick || "1",
+      odds: Number(l.odds) || 1.0,
+      kickoff: l.kickoffEat || ""
+    }));
+    const existingIds = new Set(state.legs.map((x) => x.id));
+    incoming.forEach((x) => {
+      if (!existingIds.has(x.id)) state.legs.push(x);
+    });
+    pushActiveAccaToCloud();
+    showToast(`Added ${incoming.length} legs to My Acca!`);
+    state.modal = "acca";
+    render();
+  },
+  async savePastedSlip(slip) {
+    if (!state.user) {
+      showToast("Sign in to save slips across Android & Web.");
+      return go("/account");
+    }
+    const id = safeId(`${slip.bookmakerKey || findBookie(slip.bookmakerName).key}_${slip.code}`);
+    const totalOdds = (slip.legs || []).reduce((a, l) => a * (Number(l.odds) || 1), 1);
+    try {
+      await setDoc(doc(db, "users", state.user.uid, "saved_slips", id), {
+        bookmakerKey: slip.bookmakerKey || findBookie(slip.bookmakerName).key,
+        bookmakerName: slip.bookmakerName,
+        code: slip.code,
+        country: slip.country || "tz",
+        legs: slip.legs || [],
+        totalOdds,
+        savedAt: serverTimestamp()
+      });
+      logHistory("save_slip", `Saved ${slip.bookmakerName} ${slip.code}`);
+      showToast("Slip saved & synced with Android!");
+    } catch {
+      showToast("Could not save slip.");
+    }
+  },
+  downloadPastedSlip(slip) {
+    downloadSlipImage(slip, state.stakeTzs);
+    showToast("Slip image downloaded.");
+  },
+  sharePastedSlip(slip) {
+    openExternal("https://wa.me/?text=" + encodeURIComponent(formatSlipShareText(slip, state.stakeTzs)));
+  },
+  openSavedSlip(bookieName, code) {
+    const b = findBookie(bookieName);
+    state.pasteBookie = b.name;
+    state.pasteRaw = code;
+    go(`/slip/${b.key}/${encodeURIComponent(code)}`);
+  },
+  convertActiveSlip,
+
+  setConvInput(v) {
+    state.convInput = v;
+    const p = parseSlipInput(v, state.convFromBookie);
+    if (p && p.autoDetected) {
+      state.convFromBookie = p.bookie.name;
+      if (state.convToBookie === p.bookie.name) {
+        state.convToBookie = BOOKIES.find((b) => b.key !== p.bookie.key).name;
+      }
+    }
+    render();
+  },
+  setConvFrom(name) {
+    state.convFromBookie = name;
+    if (state.convToBookie === name) {
+      state.convToBookie = BOOKIES.find((b) => b.name !== name).name;
+    }
+    render();
+  },
+  setConvTo(name) {
+    state.convToBookie = name;
+    render();
+  },
+  runStandaloneConvert,
+
+  async publishSlip({ title, home, away, league, market, pick, odds, codeSb, isSotd }) {
+    if (!state.user) return go("/account");
+    const isAdmin = state.user.emailVerified && ADMIN_EMAILS.has(String(state.user.email || "").toLowerCase());
+    const tipsterName = state.profile?.name || state.user.displayName || "Tipster";
+    try {
+      await addDoc(collection(db, "slips"), {
+        userId: state.user.uid,
+        tipsterId: state.user.uid,
+        tipsterName,
+        title,
+        status: "PENDING",
+        totalOdds: odds,
+        isSlipOfDay: isAdmin ? Boolean(isSotd) : false,
+        approved: true,
+        legs: [{ home, away, league, market, selection: pick, odds }],
+        bookingCodes: codeSb ? { sportybet_code: codeSb } : {},
+        createdAt: serverTimestamp()
+      });
+      logHistory("publish", `Published "${title}"`, `${fmtOdds(odds)}x`);
+      showToast("Slip published live to Android & Web!");
+      go("/");
+    } catch {
+      showToast("Could not publish slip.");
+    }
+  },
+
+  // Auth Actions
+  setAuthTab(tab) {
+    state.authTab = tab;
+    state.authError = "";
+    state.authNotice = "";
+    render();
+  },
+  setAgeOk(v) {
+    state.ageOk = v;
+    state.authError = "";
+  },
+  async emailLogin(email, pass) {
+    state.authError = "";
+    state.authNotice = "";
+    try {
+      await signInWithEmailAndPassword(auth, email.trim(), pass);
+      showToast("Signed in — syncing your One Account!");
+    } catch (e) {
+      state.authError = e?.code === "auth/invalid-credential" ? "Wrong email or password." : "Could not sign in. Check details.";
+      render();
+    }
+  },
+  async emailRegister(email, pass) {
+    state.authError = "";
+    state.authNotice = "";
+    if (!state.ageOk) {
+      state.authError = "Please confirm you are 18 years or older.";
+      return render();
+    }
+    if ((pass || "").length < 6) {
+      state.authError = "Password must be at least 6 characters.";
+      return render();
+    }
+    try {
+      await createUserWithEmailAndPassword(auth, email.trim(), pass);
+      showToast("Account created & synced!");
+    } catch (e) {
+      state.authError = e?.code === "auth/email-already-in-use" ? "Account already exists. Tap Sign In." : "Could not create account.";
+      render();
+    }
+  },
+  async emailReset(email) {
+    if (!email?.trim()) {
+      state.authError = "Enter your email address first.";
+      return render();
+    }
+    try {
+      await sendPasswordResetEmail(auth, email.trim());
+      state.authNotice = "Password reset link sent to your email.";
+    } catch {
+      state.authError = "Could not send reset email.";
+    }
+    render();
+  },
+  async sendPhoneOtp(rawPhone) {
+    state.authError = "";
+    state.authNotice = "";
+    if (!state.ageOk) {
+      state.authError = "Please confirm you are 18 years or older.";
+      return render();
+    }
+    const phone = rawPhone.replace(/\s+/g, "");
+    if (!/^\+255\d{9}$/.test(phone)) {
+      state.authError = "Use valid Tanzania number e.g. +255712345678";
+      return render();
+    }
+    try {
+      if (!recaptchaVerifier) {
+        recaptchaVerifier = new RecaptchaVerifier(auth, "recaptcha-container", { size: "invisible" });
+      }
+      phoneConfirmation = await signInWithPhoneNumber(auth, phone, recaptchaVerifier);
+      state.phonePending = true;
+      state.authNotice = `6-digit code sent to ${phone}.`;
+    } catch {
+      state.authError = "Could not send verification code. Try again shortly.";
+    }
+    render();
+  },
+  async confirmPhoneOtp(code) {
+    if (!phoneConfirmation) return;
+    try {
+      await phoneConfirmation.confirm(String(code || "").trim());
+      state.phonePending = false;
+      showToast("Phone verified & synced!");
+    } catch {
+      state.authError = "Invalid verification code.";
+      render();
+    }
+  },
+  async sendEmailLink(email) {
+    if (!email?.trim()) {
+      state.authError = "Enter your email address.";
+      return render();
+    }
+    if (!state.ageOk) {
+      state.authError = "Please confirm you are 18 years or older.";
+      return render();
+    }
+    try {
+      await sendSignInLinkToEmail(auth, email.trim(), {
+        url: `${location.origin}/account`,
+        handleCodeInApp: true
+      });
+      localStorage.setItem("go_email_for_link", email.trim());
+      state.authNotice = "Sign-in link sent! Open it on this device.";
+    } catch {
+      state.authError = "Could not send sign-in link.";
+    }
+    render();
+  },
+  async googleLogin() {
+    state.authError = "";
+    try {
+      await signInWithPopup(auth, new GoogleAuthProvider());
+      showToast("Signed in & synced!");
+    } catch {
+      state.authError = "Sign-in cancelled or blocked by popup settings.";
+      render();
+    }
+  },
+  async logout() {
+    if (state.user) {
+      try { await deleteDoc(doc(db, "users", state.user.uid, "devices", state.deviceId)); } catch {}
+    }
+    await signOut(auth);
+    showToast("Signed out of this device.");
+  },
+  async revokeDevice(id) {
+    if (!state.user) return;
+    try {
+      await deleteDoc(doc(db, "users", state.user.uid, "devices", id));
+      showToast("Device logged out remotely.");
+    } catch {}
+  },
+  async revokeOtherDevices() {
+    if (!state.user) return;
+    const others = state.devices.filter((d) => d.deviceId !== state.deviceId);
+    await Promise.all(
+      others.map((d) => deleteDoc(doc(db, "users", state.user.uid, "devices", d.deviceId)).catch(() => {}))
+    );
+    showToast(`Logged out ${others.length} other device(s).`);
+  }
+};
+
+// ---------- Shell & Render ----------
+function updateHeaderAndNav() {
+  document.querySelectorAll("[data-nav]").forEach((btn) => {
+    const target = btn.getAttribute("data-nav");
+    const active = target === state.route || (target === "/ranks" && state.route === "/tipsters");
+    if (btn.classList.contains("side-nav-btn") || btn.classList.contains("nav-btn")) {
+      btn.classList.toggle("active", active);
+    }
+  });
+
+  const avatar = document.getElementById("mobile-avatar-btn");
+  const sideLabel = document.getElementById("side-account-label");
+  if (state.user) {
+    const nm = state.profile?.name || state.user.displayName || state.user.email || "GO";
+    if (avatar) avatar.textContent = nm.slice(0, 2).toUpperCase();
+    if (sideLabel) sideLabel.textContent = nm.split(" ")[0].slice(0, 14);
+  } else {
+    if (avatar) avatar.textContent = "GO";
+    if (sideLabel) sideLabel.textContent = "Account";
+  }
+
+  const unread = state.notifications.filter((n) => (n.createdAt?.toMillis?.() || 0) > state.readNotifsAt).length;
+  const dot = document.getElementById("mobile-notif-dot");
+  const sideCount = document.getElementById("side-notif-count");
+  if (dot) {
+    dot.textContent = unread > 9 ? "9+" : String(unread);
+    dot.classList.toggle("hidden", unread === 0);
+  }
+  if (sideCount) sideCount.textContent = unread > 0 ? `(${unread})` : "";
+
+  const pill = document.getElementById("floating-acca");
+  if (pill) {
+    if (state.legs.length > 0 && state.route !== "/compose" && state.route !== "/account") {
+      const odds = state.legs.reduce((a, l) => a * (Number(l.odds) || 1), 1);
+      pill.textContent = `My Acca (${state.legs.length}) · ${fmtOdds(odds)}x`;
+      pill.classList.remove("hidden");
+    } else {
+      pill.classList.add("hidden");
+    }
+  }
+}
+
+function renderRightPanel() {
+  const accaEl = document.getElementById("right-acca");
+  const liveEl = document.getElementById("right-live");
+  const trendEl = document.getElementById("right-trending");
+  if (accaEl) {
+    clear(accaEl);
+    accaEl.appendChild(renderMyAccaContent(state, actions, false));
+  }
+  if (liveEl) {
+    clear(liveEl);
+    const liveList = state.liveMatches.filter((m) => m.status === "LIVE" || m.status === "HT").slice(0, 4);
+    const items = liveList.length > 0 ? liveList : state.liveMatches.slice(0, 4);
+    const card = el("div", { class: "card" }, [
+      el("div", { class: "row" }, [
+        el("h3", { class: "card-title gold", text: liveList.length > 0 ? "Live Now" : "Today's Fixtures" }),
+        el("button", { class: "btn btn-outline btn-sm", text: "All", onClick: () => go("/live") })
+      ])
+    ]);
+    if (items.length === 0) {
+      card.appendChild(el("p", { class: "sub", text: "Live fixtures load automatically every 30s." }));
+    } else {
+      items.forEach((m) => {
+        card.appendChild(
+          el("div", { class: "sub-item row" }, [
+            el("div", { style: { minWidth: 0, flex: 1 } }, [
+              el("div", { style: { fontSize: "12px", fontWeight: "800" }, text: `${m.homeName} vs ${m.awayName}` }),
+              el("div", { class: "sub", text: `${m.leagueName} · ${m.minute || m.kickoffEat}` })
+            ]),
+            el("strong", {
+              class: m.status === "LIVE" || m.status === "HT" ? "red" : "gold",
+              text: m.homeScore !== null && m.awayScore !== null ? `${m.homeScore}-${m.awayScore}` : m.kickoffEat.replace(" EAT", "")
+            })
+          ])
+        );
+      });
+    }
+    liveEl.appendChild(card);
+  }
+  if (trendEl) {
+    clear(trendEl);
+    const card = el("div", { class: "card" }, [
+      el("div", { class: "row" }, [
+        el("h3", { class: "card-title", text: "Trending Slips" }),
+        el("button", { class: "btn btn-outline btn-sm", text: "Paste", onClick: () => go("/paste-slip") })
+      ])
+    ]);
+    if (state.trendingSlips.length === 0) {
+      card.appendChild(el("p", { class: "sub", text: "Paste a slip code to share and inspect legs." }));
+    } else {
+      state.trendingSlips.forEach((s) => {
+        card.appendChild(
+          el("div", { class: "sub-item row" }, [
+            el("div", {}, [
+              el("strong", { style: { fontSize: "12px" }, text: `${s.bookmakerName || "Slip"} · ${s.code}` }),
+              el("div", { class: "sub", text: `${(s.legs || []).length} legs · ${fmtOdds(s.totalOdds)}x` })
+            ]),
+            el("button", { class: "btn btn-gold btn-sm", text: "View", onClick: () => actions.openSavedSlip(s.bookmakerName, s.code) })
+          ])
+        );
+      });
+    }
+    trendEl.appendChild(card);
+  }
+}
+
+function renderModal() {
+  const backdrop = document.getElementById("modal-backdrop");
+  const sheet = document.getElementById("modal-sheet");
+  if (!backdrop || !sheet) return;
+  if (!state.modal) {
+    backdrop.classList.add("hidden");
+    clear(sheet);
+    return;
+  }
+  backdrop.classList.remove("hidden");
+  clear(sheet);
+  if (state.modal === "acca") {
+    sheet.appendChild(
+      el("div", { class: "row", style: { marginBottom: "10px" } }, [
+        el("h3", { class: "card-title gold", text: "My Acca Builder" }),
+        el("button", { class: "btn btn-outline btn-sm", text: "Close", onClick: () => { state.modal = null; renderModal(); } })
+      ])
+    );
+    sheet.appendChild(renderMyAccaContent(state, actions, false));
+  } else if (state.modal === "notifications") {
+    sheet.appendChild(
+      el("div", { class: "row", style: { marginBottom: "10px" } }, [
+        el("h3", { class: "card-title gold", text: "Notifications" }),
+        el("button", { class: "btn btn-outline btn-sm", text: "Close", onClick: () => { state.modal = null; renderModal(); } })
+      ])
+    );
+    if (state.notifications.length === 0) {
+      sheet.appendChild(el("p", { class: "sub", text: "No notifications yet." }));
+    } else {
+      state.notifications.forEach((n) => {
+        sheet.appendChild(
+          el("div", { class: "sub-item" }, [
+            el("strong", { text: n.title || "GOLDENODDS" }),
+            el("p", { class: "sub", text: n.body || n.message || "" }),
+            el("div", { class: "sub", style: { fontSize: "10px" }, text: fmtDate(n.createdAt) })
+          ])
+        );
+      });
+    }
+  }
+}
+
+function render() {
+  const active = document.activeElement;
+  const focusId = active && active.id ? active.id : null;
+  const selStart = active && typeof active.selectionStart === "number" ? active.selectionStart : null;
+  const selEnd = active && typeof active.selectionEnd === "number" ? active.selectionEnd : null;
+
+  const main = document.getElementById("main-content");
+  if (main) {
+    clear(main);
+    if (state.route === "/") renderHome(main, state, actions);
+    else if (state.route === "/live") renderLive(main, state, actions);
+    else if (state.route === "/paste-slip") renderPasteSlip(main, state, actions);
+    else if (state.route === "/converter") renderConverter(main, state, actions);
+    else if (state.route === "/ranks") renderTipsters(main, state, actions);
+    else if (state.route === "/my-slips") renderMySlips(main, state, actions);
+    else if (state.route === "/compose") renderCompose(main, state, actions);
+    else if (state.route === "/admin/system") renderAdminSystem(main, state, actions);
+    else if (state.route === "/account") renderAccount(main, state, actions);
+    else renderHome(main, state, actions);
+  }
+
+  updateHeaderAndNav();
+  renderRightPanel();
+  renderModal();
+
+  if (focusId) {
+    const next = document.getElementById(focusId);
+    if (next && next !== document.activeElement) {
+      try {
+        next.focus({ preventScroll: true });
+        if (selStart !== null && selEnd !== null && typeof next.setSelectionRange === "function") {
+          next.setSelectionRange(selStart, selEnd);
+        }
+      } catch {}
+    }
+  }
+}
+
+// ---------- PWA Install Banner & Offline Status ----------
+function setupInstallPrompt() {
+  const banner = document.getElementById("install-banner");
+  const titleEl = document.getElementById("install-title");
+  const subEl = document.getElementById("install-sub");
+  const actionBtn = document.getElementById("install-action-btn");
+  const dismissBtn = document.getElementById("install-dismiss-btn");
+  const sideInstall = document.getElementById("side-install-btn");
+  const dismissed = localStorage.getItem("go_install_dismissed") === "1";
+
+  const triggerInstall = async () => {
+    if (state.deferredPrompt) {
+      state.deferredPrompt.prompt();
+      await state.deferredPrompt.userChoice.catch(() => {});
+      state.deferredPrompt = null;
+      banner?.classList.add("hidden");
+      sideInstall?.classList.add("hidden");
+    } else if (isIosSafariNotStandalone()) {
+      showToast("On iPhone/iPad: tap Share (↑) then 'Add to Home Screen'.", 5500);
+    }
+  };
+
+  window.addEventListener("beforeinstallprompt", (e) => {
+    e.preventDefault();
+    state.deferredPrompt = e;
+    sideInstall?.classList.remove("hidden");
+    if (!dismissed && banner) {
+      if (titleEl) titleEl.textContent = "Install GOLDENODDS App";
+      if (subEl) subEl.textContent = "One tap for full-screen standalone mode and offline support.";
+      actionBtn?.classList.remove("hidden");
+      banner.classList.remove("hidden");
+    }
+  });
+
+  window.addEventListener("appinstalled", () => {
+    banner?.classList.add("hidden");
+    sideInstall?.classList.add("hidden");
+    showToast("GOLDENODDS installed!");
+  });
+
+  if (!dismissed && isIosSafariNotStandalone() && banner) {
+    if (titleEl) titleEl.textContent = "Install on iPhone / iPad";
+    if (subEl) subEl.textContent = "Tap Safari Share (↑) then choose 'Add to Home Screen'.";
+    actionBtn?.classList.add("hidden");
+    banner.classList.remove("hidden");
+  }
+
+  actionBtn?.addEventListener("click", triggerInstall);
+  sideInstall?.addEventListener("click", triggerInstall);
+  dismissBtn?.addEventListener("click", () => {
+    localStorage.setItem("go_install_dismissed", "1");
+    banner?.classList.add("hidden");
+  });
+}
+
+function setupNetworkBanner() {
+  const banner = document.getElementById("offline-banner");
+  const sync = () => banner?.classList.toggle("hidden", navigator.onLine);
+  window.addEventListener("online", () => {
+    sync();
+    refreshLive(false);
+  });
+  window.addEventListener("offline", sync);
+  sync();
+}
+
+function registerServiceWorker() {
+  if ("serviceWorker" in navigator) {
+    navigator.serviceWorker.register("/sw.js").catch(() => {});
+  }
+}
+
+// ---------- Wire Global Shell Controls ----------
+function wireShellEvents() {
+  document.querySelectorAll("[data-nav]").forEach((node) => {
+    node.addEventListener("click", (e) => {
+      e.preventDefault();
+      go(node.getAttribute("data-nav"));
+    });
+  });
+
+  document.getElementById("floating-acca")?.addEventListener("click", () => {
+    state.modal = "acca";
+    renderModal();
+  });
+
+  const openNotifs = () => {
+    state.readNotifsAt = Date.now();
+    localStorage.setItem("go_notif_read_at", String(state.readNotifsAt));
+    state.modal = "notifications";
+    updateHeaderAndNav();
+    renderModal();
+  };
+  document.getElementById("mobile-notif-btn")?.addEventListener("click", openNotifs);
+  document.getElementById("side-notif-btn")?.addEventListener("click", openNotifs);
+  document.getElementById("mobile-avatar-btn")?.addEventListener("click", () => go("/account"));
+
+  document.getElementById("modal-backdrop")?.addEventListener("click", (e) => {
+    if (e.target?.id === "modal-backdrop") {
+      state.modal = null;
+      renderModal();
+    }
+  });
+}
+
+// ---------- Boot ----------
+async function handleEmailLinkIfPresent() {
+  if (isSignInWithEmailLink(auth, location.href)) {
+    const email = localStorage.getItem("go_email_for_link") || "";
+    if (email) {
+      try {
+        await signInWithEmailLink(auth, email, location.href);
+        localStorage.removeItem("go_email_for_link");
+        showToast("Signed in via email link!");
+        history.replaceState({}, "", "/account");
+      } catch {
+        showToast("Email sign-in link expired or invalid.");
+      }
+    }
+  }
+}
+
+function init() {
+  wireShellEvents();
+  setupInstallPrompt();
+  setupNetworkBanner();
+  registerServiceWorker();
+  handleEmailLinkIfPresent();
+
+  const initial = parseRoute(location.pathname);
+  state.route = initial.route;
+  state.slipRouteParams = initial.slipParams;
+  updateSeoForRoute(initial.route, initial.slipParams);
+  render();
+
+  attachPublicListeners();
+  refreshLive(false);
+  liveRefreshTimer = setInterval(() => {
+    if (document.visibilityState === "visible" && navigator.onLine) refreshLive(false);
+  }, 30000);
+
+  if (initial.slipParams) {
+    const b = findBookie(initial.slipParams.bookieKey);
+    state.pasteBookie = b.name;
+    state.pasteRaw = initial.slipParams.code;
+    viewPastedSlip(false);
+  }
+
+  onAuthStateChanged(auth, async (user) => {
+    state.user = user || null;
+    if (user) {
+      await ensureUserProfile(user);
+      await registerThisDevice(user);
+      attachUserListeners(user);
+      if (state.route === "/admin/system") refreshSystemMetrics();
+    } else {
+      clearUserListeners();
+      state.profile = null;
+      state.mySlips = [];
+      state.savedAccas = [];
+      state.savedSlips = [];
+      state.favourites = [];
+      state.followedTipsters = [];
+      state.convertedCodes = [];
+      state.history = [];
+      state.devices = [];
+      state.likedSlipIds = new Set();
+    }
+    render();
+  });
+}
+
+init();

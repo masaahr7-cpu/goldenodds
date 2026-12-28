@@ -1,0 +1,10 @@
+{
+  "name": "goldenodds-functions",
+  "description": "Scheduled fixture sync functions for GOLDENODDS Cloud Firestore",
+  "engines": { "node": "20" },
+  "main": "index.js",
+  "dependencies": {
+    "firebase-admin": "^12.7.0",
+    "firebase-functions": "^6.1.1"
+  }
+}

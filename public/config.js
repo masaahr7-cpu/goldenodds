@@ -1,0 +1,143 @@
+// Shared GOLDENODDS configuration for Web & iOS PWA (same backend as Android app).
+// No private API keys or third-party provider names are stored in client code.
+
+export const FIREBASE_CONFIG = {
+  apiKey: "AIzaSyAq8jyssc5_wi1RjFWHIxlglH6MIElhHAs",
+  authDomain: "com-aistudio-goldenodds-a18ed.firebaseapp.com",
+  projectId: "com-aistudio-goldenodds-a18ed",
+  storageBucket: "com-aistudio-goldenodds-a18ed.firebasestorage.app",
+  messagingSenderId: "576945264413",
+  appId: "1:576945264413:web:goldenodds"
+};
+
+export const DATABASE_ID = "ai-studio-android-goldenod-2e628a51-ad69-4668-981f-184e1a5d0f38";
+export const SLIP_PROXY_BASE_URL = "https://us-central1-com-aistudio-goldenodds-a18ed.cloudfunctions.net";
+export const SITE_ORIGIN = "https://goldenoddz.com";
+export const ADMIN_EMAILS = new Set(["masaahr7@gmail.com"]);
+export const GUEST_DAILY_LIMIT = 5;
+export const GENERIC_SLIP_ERROR = "Slip haijapatikana, check code";
+
+export const BOOKIES = [
+  {
+    key: "sportybet",
+    name: "SportyBet TZ",
+    short: "SportyBet",
+    initials: "SB",
+    badge: "Direct Link",
+    domains: ["sportybet"],
+    homeUrl: "https://www.sportybet.com/tz/",
+    deepLink: (code, country = "tz") =>
+      `https://www.sportybet.com/${country || "tz"}/?shareCode=${encodeURIComponent(code)}&c=${country || "tz"}`
+  },
+  {
+    key: "1xbet",
+    name: "1xBet TZ",
+    short: "1xBet",
+    initials: "1X",
+    badge: "Slip Ready",
+    domains: ["1xbet", "onexbet"],
+    homeUrl: "https://1xbet.co.tz/",
+    deepLink: (code) => `https://1xbet.co.tz/?code=${encodeURIComponent(code)}`
+  },
+  {
+    key: "melbet",
+    name: "Melbet",
+    short: "Melbet",
+    initials: "MB",
+    badge: "Slip Ready",
+    domains: ["melbet"],
+    homeUrl: "https://melbet.com/",
+    deepLink: (code) => `https://melbet.com/en?code=${encodeURIComponent(code)}`
+  },
+  {
+    key: "betwinner",
+    name: "BetWinner",
+    short: "BetWinner",
+    initials: "BW",
+    badge: "Slip Ready",
+    domains: ["betwinner"],
+    homeUrl: "https://betwinner.com/",
+    deepLink: (code) => `https://betwinner.com/en?code=${encodeURIComponent(code)}`
+  },
+  {
+    key: "msport",
+    name: "MSport",
+    short: "MSport",
+    initials: "MS",
+    badge: "Slip Ready",
+    domains: ["msport"],
+    homeUrl: "https://www.msport.com/tz/",
+    deepLink: (code, country = "tz") =>
+      `https://www.msport.com/${country || "tz"}/?shareCode=${encodeURIComponent(code)}`
+  },
+  {
+    key: "betway",
+    name: "Betway",
+    short: "Betway",
+    initials: "BY",
+    badge: "Slip Ready",
+    domains: ["betway"],
+    homeUrl: "https://www.betway.co.tz/",
+    deepLink: (code) => `https://www.betway.co.tz/sport/soccer?bookingCode=${encodeURIComponent(code)}`
+  }
+];
+
+export const DEFAULT_BOOKIE = BOOKIES[0].name;
+
+export function findBookie(nameOrKey) {
+  const q = String(nameOrKey || "").trim().toLowerCase();
+  return (
+    BOOKIES.find((b) => b.key === q || b.name.toLowerCase() === q || b.short.toLowerCase() === q) ||
+    BOOKIES[0]
+  );
+}
+
+// Tanzania manual first, Europe big second, Africa third
+export const LEAGUE_ORDER = [
+  "Tanzania Premier League",
+  "Premier League",
+  "La Liga",
+  "Serie A",
+  "Bundesliga",
+  "Ligue 1",
+  "Champions League",
+  "Europa League",
+  "Eredivisie",
+  "Primeira Liga",
+  "Super Lig",
+  "CAF Champions",
+  "CAF Confederation",
+  "South Africa",
+  "Egypt",
+  "Morocco",
+  "Algeria",
+  "Tunisia",
+  "Nigeria",
+  "Ghana"
+];
+
+export const MORE_AFRICA_LEAGUES = ["Algeria", "Tunisia", "Nigeria", "Ghana", "CAF Confederation"];
+
+export function eatDateKey(offsetDays = 0) {
+  const d = new Date(Date.now() + offsetDays * 86400000);
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Africa/Dar_es_Salaam",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit"
+  }).format(d);
+  return parts.replace(/-/g, "");
+}
+
+export function eatTodayLabel() {
+  return new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Africa/Dar_es_Salaam",
+    weekday: "short",
+    day: "2-digit",
+    month: "short"
+  }).format(new Date());
+}
+
+export function safeId(raw) {
+  return String(raw || "doc").replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 120) || "doc_1";
+}

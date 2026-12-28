@@ -1,0 +1,616 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- GLOBAL HARDENED HELPERS ---
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+    function incoming() { return request.resource.data; }
+    function existing() { return resource.data; }
+    function isSignedIn() { return request.auth != null; }
+    function isAdmin() {
+      return isSignedIn() && (
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+        (request.auth.token.email_verified == true && request.auth.token.email == 'masaahr7@gmail.com')
+      );
+    }
+
+    // --- VALIDATION HELPERS ---
+    function isValidUserProfile(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.name is string && data.name.size() >= 2 && data.name.size() <= 80 &&
+             data.role is string && data.role in ['user', 'challenger', 'founder', 'admin', 'ai'] &&
+             data.defaultBookie is string && data.defaultBookie.size() >= 2 && data.defaultBookie.size() <= 40 &&
+             data.is18 is bool &&
+             (!('email' in data) || data.email == null || (data.email is string && data.email.size() <= 120)) &&
+             (!('phone' in data) || data.phone == null || (data.phone is string && data.phone.size() <= 30)) &&
+             (!('avatar' in data) || data.avatar == null || (data.avatar is string && data.avatar.size() <= 4)) &&
+             (!('fcmToken' in data) || data.fcmToken == null || (data.fcmToken is string && data.fcmToken.size() <= 400)) &&
+             (!('createdAt' in data) || (data.createdAt is timestamp && data.createdAt <= request.time)) &&
+             (!('updatedAt' in data) || data.updatedAt == null || (data.updatedAt is timestamp && data.updatedAt <= request.time));
+    }
+
+    function isValidTipster(data) {
+      return data.name is string && data.name.size() >= 2 && data.name.size() <= 80 &&
+             data.roi is number &&
+             data.hitRate is int && data.hitRate >= 0 && data.hitRate <= 100 &&
+             data.settled is int && data.settled >= 0 &&
+             data.won is int && data.won >= 0 &&
+             data.isAi is bool &&
+             data.isFounder is bool &&
+             (!('title' in data) || (data.title is string && data.title.size() <= 80)) &&
+             (!('badge' in data) || (data.badge is string && data.badge.size() <= 32)) &&
+             (!('weeklyProfit' in data) || data.weeklyProfit is number) &&
+             (!('streak' in data) || (data.streak is string && data.streak.size() <= 32)) &&
+             (!('napProfit' in data) || data.napProfit is number) &&
+             (!('napRecord' in data) || (data.napRecord is string && data.napRecord.size() <= 24)) &&
+             (!('accaProfit' in data) || data.accaProfit is number) &&
+             (!('accaRecord' in data) || (data.accaRecord is string && data.accaRecord.size() <= 24)) &&
+             (!('followersCount' in data) || (data.followersCount is int && data.followersCount >= 0)) &&
+             (!('sparklineCsv' in data) || (data.sparklineCsv is string && data.sparklineCsv.size() <= 200)) &&
+             (!('updatedAt' in data) || data.updatedAt == null || (data.updatedAt is timestamp && data.updatedAt <= request.time));
+    }
+
+    function isValidSlip(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.tipsterId is string && data.tipsterId.size() >= 1 && data.tipsterId.size() <= 128 &&
+             data.tipsterName is string && data.tipsterName.size() >= 2 && data.tipsterName.size() <= 80 &&
+             data.title is string && data.title.size() >= 2 && data.title.size() <= 120 &&
+             data.totalOdds is number && data.totalOdds >= 1.0 && data.totalOdds <= 100000.0 &&
+             data.status is string && data.status in ['PENDING', 'WON', 'LOST', 'VOID'] &&
+             data.isSlipOfDay is bool &&
+             data.isAi is bool &&
+             data.approved is bool &&
+             (!('tipsterRole' in data) || (data.tipsterRole is string && data.tipsterRole.size() <= 60)) &&
+             (!('timeLabel' in data) || (data.timeLabel is string && data.timeLabel.size() <= 40)) &&
+             (!('bookingCodes' in data) || (data.bookingCodes is map && data.bookingCodes.size() <= 12)) &&
+             (!('createdAt' in data) || (data.createdAt is timestamp && data.createdAt <= request.time)) &&
+             (!('updatedAt' in data) || data.updatedAt == null || (data.updatedAt is timestamp && data.updatedAt <= request.time));
+    }
+
+    function isValidSlipLeg(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.home is string && data.home.size() >= 1 && data.home.size() <= 80 &&
+             data.away is string && data.away.size() >= 1 && data.away.size() <= 80 &&
+             data.league is string && data.league.size() >= 1 && data.league.size() <= 80 &&
+             data.market is string && data.market.size() >= 1 && data.market.size() <= 60 &&
+             data.selection is string && data.selection.size() >= 1 && data.selection.size() <= 60 &&
+             data.odds is number && data.odds >= 1.0 && data.odds <= 1000.0 &&
+             (!('fixtureId' in data) || (data.fixtureId is string && data.fixtureId.size() <= 128)) &&
+             (!('kickoff' in data) || (data.kickoff is string && data.kickoff.size() <= 60)) &&
+             (!('result' in data) || (data.result is string && data.result in ['PENDING', 'WON', 'LOST', 'VOID']));
+    }
+
+    function isValidMyAcca(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 100 &&
+             data.stakeTzs is int && data.stakeTzs >= 0 && data.stakeTzs <= 100000000 &&
+             data.totalOdds is number && data.totalOdds >= 1.0 && data.totalOdds <= 1000000.0 &&
+             data.potentialReturnTzs is int && data.potentialReturnTzs >= 0 &&
+             data.bookmaker is string && data.bookmaker.size() >= 2 && data.bookmaker.size() <= 40 &&
+             data.legs is list && data.legs.size() <= 25 &&
+             (data.legs.size() == 0 || data.legs[0] is map) &&
+             (!('createdAt' in data) || (data.createdAt is timestamp && data.createdAt <= request.time)) &&
+             (!('updatedAt' in data) || data.updatedAt == null || (data.updatedAt is timestamp && data.updatedAt <= request.time));
+    }
+
+    function isValidComment(data) {
+      return data.slipId is string && data.slipId.size() >= 1 && data.slipId.size() <= 128 &&
+             data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 80 &&
+             data.body is string && data.body.size() >= 1 && data.body.size() <= 500 &&
+             (!('createdAt' in data) || (data.createdAt is timestamp && data.createdAt <= request.time)) &&
+             (!('updatedAt' in data) || data.updatedAt == null || (data.updatedAt is timestamp && data.updatedAt <= request.time));
+    }
+
+    function isValidLike(data) {
+      return data.slipId is string && data.slipId.size() >= 1 && data.slipId.size() <= 128 &&
+             data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             (!('createdAt' in data) || (data.createdAt is timestamp && data.createdAt <= request.time));
+    }
+
+    function isValidFollow(data) {
+      return data.tipsterId is string && data.tipsterId.size() >= 1 && data.tipsterId.size() <= 128 &&
+             data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             (!('createdAt' in data) || (data.createdAt is timestamp && data.createdAt <= request.time));
+    }
+
+    function isValidNotification(data) {
+      return data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+             data.body is string && data.body.size() >= 1 && data.body.size() <= 500 &&
+             (!('createdAt' in data) || (data.createdAt is timestamp && data.createdAt <= request.time));
+    }
+
+    function isValidFixture(data) {
+      return data.home is string && data.home.size() >= 1 && data.home.size() <= 80 &&
+             data.away is string && data.away.size() >= 1 && data.away.size() <= 80 &&
+             data.league is string && data.league.size() >= 1 && data.league.size() <= 80 &&
+             data.status is string && data.status.size() <= 24 &&
+             data.sourceApi is string && data.sourceApi.size() <= 60 &&
+             (!('homeShort' in data) || (data.homeShort is string && data.homeShort.size() <= 10)) &&
+             (!('awayShort' in data) || (data.awayShort is string && data.awayShort.size() <= 10)) &&
+             (!('homeLogo' in data) || (data.homeLogo is string && data.homeLogo.size() <= 400)) &&
+             (!('awayLogo' in data) || (data.awayLogo is string && data.awayLogo.size() <= 400)) &&
+             (!('minute' in data) || (data.minute is string && data.minute.size() <= 20)) &&
+             (!('kickoff' in data) || (data.kickoff is string && data.kickoff.size() <= 60)) &&
+             (!('homeScore' in data) || data.homeScore == null || data.homeScore is int) &&
+             (!('awayScore' in data) || data.awayScore == null || data.awayScore is int) &&
+             (!('possessionHome' in data) || data.possessionHome is int) &&
+             (!('possessionAway' in data) || data.possessionAway is int) &&
+             (!('shotsHome' in data) || data.shotsHome is int) &&
+             (!('shotsAway' in data) || data.shotsAway is int) &&
+             (!('sotHome' in data) || data.sotHome is int) &&
+             (!('sotAway' in data) || data.sotAway is int) &&
+             (!('passesHome' in data) || data.passesHome is int) &&
+             (!('passesAway' in data) || data.passesAway is int) &&
+             (!('probHome' in data) || data.probHome is int) &&
+             (!('probDraw' in data) || data.probDraw is int) &&
+             (!('probAway' in data) || data.probAway is int) &&
+             (!('updatedAt' in data) || data.updatedAt == null || (data.updatedAt is timestamp && data.updatedAt <= request.time));
+    }
+
+    function isValidNapPick(data) {
+      return data.tipsterId is string && data.tipsterId.size() >= 1 && data.tipsterId.size() <= 128 &&
+             data.label is string && data.label.size() >= 1 && data.label.size() <= 60 &&
+             data.home is string && data.home.size() >= 1 && data.home.size() <= 80 &&
+             data.away is string && data.away.size() >= 1 && data.away.size() <= 80 &&
+             data.market is string && data.market.size() >= 1 && data.market.size() <= 60 &&
+             data.selection is string && data.selection.size() >= 1 && data.selection.size() <= 60 &&
+             data.odds is number && data.odds >= 1.0 && data.odds <= 1000.0;
+    }
+
+    function isValidOddsComparison(data) {
+      return data.fixtureId is string && data.fixtureId.size() >= 1 && data.fixtureId.size() <= 128 &&
+             data.bookmaker is string && data.bookmaker.size() >= 2 && data.bookmaker.size() <= 40 &&
+             data.oddsHome is number && data.oddsDraw is number && data.oddsAway is number;
+    }
+
+    function isValidBookieClick(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.slipId is string && data.slipId.size() >= 1 && data.slipId.size() <= 128 &&
+             data.bookie is string && data.bookie.size() >= 2 && data.bookie.size() <= 40 &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    function isValidPastedSlip(data) {
+      return data.cacheKey is string && data.cacheKey.size() >= 3 && data.cacheKey.size() <= 128 &&
+             data.bookmakerName is string && data.bookmakerName.size() >= 2 && data.bookmakerName.size() <= 40 &&
+             data.bookmakerKey is string && data.bookmakerKey.size() >= 2 && data.bookmakerKey.size() <= 24 &&
+             data.code is string && data.code.size() >= 3 && data.code.size() <= 32 &&
+             data.totalOdds is number && data.totalOdds >= 1.0 && data.totalOdds <= 1000000.0 &&
+             data.legs is list && data.legs.size() <= 40 &&
+             (!('viewCount' in data) || (data.viewCount is int && data.viewCount >= 0)) &&
+             (!('conversionCount' in data) || (data.conversionCount is int && data.conversionCount >= 0)) &&
+             (!('updatedAt' in data) || data.updatedAt == null || (data.updatedAt is timestamp && data.updatedAt <= request.time));
+    }
+
+    function isValidSlipConversion(data) {
+      return data.cacheKey is string && data.cacheKey.size() >= 3 && data.cacheKey.size() <= 128 &&
+             data.fromBookmaker is string && data.fromBookmaker.size() >= 2 && data.fromBookmaker.size() <= 24 &&
+             data.toBookmaker is string && data.toBookmaker.size() >= 2 && data.toBookmaker.size() <= 24 &&
+             data.sourceCode is string && data.sourceCode.size() >= 3 && data.sourceCode.size() <= 32 &&
+             data.convertedCode is string && data.convertedCode.size() >= 2 && data.convertedCode.size() <= 32 &&
+             (!('updatedAt' in data) || data.updatedAt == null || (data.updatedAt is timestamp && data.updatedAt <= request.time));
+    }
+
+    function isValidSlipAnalytic(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.action is string && data.action in ['view', 'convert', 'bet_click'] &&
+             data.bookie is string && data.bookie.size() >= 2 && data.bookie.size() <= 40 &&
+             data.code is string && data.code.size() >= 2 && data.code.size() <= 32 &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    function isValidSavedSlip(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.cacheKey is string && data.cacheKey.size() >= 3 && data.cacheKey.size() <= 128 &&
+             data.bookmakerName is string && data.bookmakerName.size() >= 2 && data.bookmakerName.size() <= 40 &&
+             data.code is string && data.code.size() >= 3 && data.code.size() <= 32 &&
+             data.totalOdds is number && data.totalOdds >= 1.0 &&
+             data.legs is list && data.legs.size() <= 40 &&
+             (!('createdAt' in data) || (data.createdAt is timestamp && data.createdAt <= request.time));
+    }
+
+    function isValidFollowedSlip(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.cacheKey is string && data.cacheKey.size() >= 3 && data.cacheKey.size() <= 128 &&
+             data.code is string && data.code.size() >= 3 && data.code.size() <= 32 &&
+             (!('createdAt' in data) || (data.createdAt is timestamp && data.createdAt <= request.time));
+    }
+
+    function isValidActiveAcca(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.stakeTzs is int && data.stakeTzs >= 0 && data.stakeTzs <= 100000000 &&
+             data.totalOdds is number && data.totalOdds >= 1.0 && data.totalOdds <= 1000000.0 &&
+             data.bookmaker is string && data.bookmaker.size() >= 2 && data.bookmaker.size() <= 40 &&
+             data.legs is list && data.legs.size() <= 25 &&
+             (data.legs.size() == 0 || data.legs[0] is map) &&
+             (!('updatedAt' in data) || data.updatedAt == null || (data.updatedAt is timestamp && data.updatedAt <= request.time));
+    }
+
+    function isValidFavourite(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.favId is string && data.favId.size() >= 1 && data.favId.size() <= 128 &&
+             data.kind is string && data.kind in ['slip', 'tipster', 'match'] &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+             (!('subtitle' in data) || (data.subtitle is string && data.subtitle.size() <= 160)) &&
+             (!('createdAt' in data) || (data.createdAt is timestamp && data.createdAt <= request.time));
+    }
+
+    function isValidConvertedCode(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.fromBookie is string && data.fromBookie.size() >= 2 && data.fromBookie.size() <= 40 &&
+             data.toBookie is string && data.toBookie.size() >= 2 && data.toBookie.size() <= 40 &&
+             data.sourceCode is string && data.sourceCode.size() >= 2 && data.sourceCode.size() <= 32 &&
+             data.convertedCode is string && data.convertedCode.size() >= 2 && data.convertedCode.size() <= 32 &&
+             (!('totalOdds' in data) || (data.totalOdds is number && data.totalOdds >= 1.0 && data.totalOdds <= 1000000.0)) &&
+             (!('deepLink' in data) || (data.deepLink is string && data.deepLink.size() <= 300)) &&
+             (!('createdAt' in data) || (data.createdAt is timestamp && data.createdAt <= request.time));
+    }
+
+    function isValidHistoryItem(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.action is string && data.action in ['view', 'convert', 'save_slip', 'save_acca', 'follow'] &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 140 &&
+             (!('code' in data) || (data.code is string && data.code.size() <= 32)) &&
+             (!('bookmakerName' in data) || (data.bookmakerName is string && data.bookmakerName.size() <= 40)) &&
+             (!('totalOdds' in data) || (data.totalOdds is number && data.totalOdds >= 0.0 && data.totalOdds <= 1000000.0)) &&
+             (!('createdAt' in data) || (data.createdAt is timestamp && data.createdAt <= request.time));
+    }
+
+    function isValidDeviceSession(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.deviceId is string && data.deviceId.size() >= 4 && data.deviceId.size() <= 128 &&
+             data.deviceName is string && data.deviceName.size() >= 2 && data.deviceName.size() <= 80 &&
+             data.platform is string && data.platform in ['android', 'web', 'ios'] &&
+             data.revoked is bool &&
+             (!('appVersion' in data) || (data.appVersion is string && data.appVersion.size() <= 32)) &&
+             (!('createdAt' in data) || (data.createdAt is timestamp && data.createdAt <= request.time)) &&
+             (!('lastActiveAt' in data) || data.lastActiveAt == null || (data.lastActiveAt is timestamp && data.lastActiveAt <= request.time));
+    }
+
+    // --- COLLECTIONS ---
+
+    // Trusted admin lookup documents (managed via Firebase Console / Admin SDK only)
+    match /admins/{userId} {
+      allow get: if isSignedIn() && request.auth.uid == userId && isValidId(userId);
+      allow list, write: if false;
+    }
+
+    // Private user profiles (PII isolated to owner or admin)
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
+      allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin());
+      allow create: if isSignedIn() &&
+                       isValidId(userId) &&
+                       request.auth.uid == userId &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().keys().hasAll(['userId', 'name', 'role', 'defaultBookie', 'is18', 'createdAt']) &&
+                       incoming().keys().hasOnly(['userId', 'name', 'email', 'phone', 'role', 'defaultBookie', 'avatar', 'is18', 'fcmToken', 'createdAt', 'updatedAt']) &&
+                       incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                       (isAdmin() || incoming().role in ['user', 'challenger']) &&
+                       isValidUserProfile(incoming());
+      allow update: if isSignedIn() &&
+                       isValidId(userId) &&
+                       isValidUserProfile(incoming()) &&
+                       (
+                         isAdmin() ||
+                         (
+                           request.auth.uid == userId &&
+                           incoming().userId == existing().userId &&
+                           incoming().createdAt == existing().createdAt &&
+                           (incoming().role == existing().role || incoming().role in ['user', 'challenger']) &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['name', 'phone', 'role', 'defaultBookie', 'avatar', 'fcmToken', 'updatedAt'])
+                         )
+                       );
+      allow delete: if isSignedIn() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
+
+      // Live synced active My Acca draft
+      match /active_acca/{docId} {
+        allow get, list: if isSignedIn() && request.auth.uid == userId;
+        allow create, update: if isSignedIn() &&
+                                 request.auth.uid == userId &&
+                                 isValidId(docId) &&
+                                 incoming().userId == request.auth.uid &&
+                                 isValidActiveAcca(incoming());
+        allow delete: if isSignedIn() && request.auth.uid == userId && isValidId(docId);
+      }
+
+      // Synced favourites (slips, tipsters, matches)
+      match /favourites/{favId} {
+        allow get, list: if isSignedIn() && request.auth.uid == userId;
+        allow create, update: if isSignedIn() &&
+                                 request.auth.uid == userId &&
+                                 isValidId(favId) &&
+                                 incoming().userId == request.auth.uid &&
+                                 isValidFavourite(incoming());
+        allow delete: if isSignedIn() && request.auth.uid == userId && isValidId(favId);
+      }
+
+      // Personal converted booking codes history
+      match /converted_codes/{convId} {
+        allow get, list: if isSignedIn() && request.auth.uid == userId;
+        allow create: if isSignedIn() &&
+                         request.auth.uid == userId &&
+                         isValidId(convId) &&
+                         incoming().userId == request.auth.uid &&
+                         isValidConvertedCode(incoming());
+        allow update, delete: if isSignedIn() && request.auth.uid == userId && isValidId(convId);
+      }
+
+      // Personal activity history
+      match /history/{histId} {
+        allow get, list: if isSignedIn() && request.auth.uid == userId;
+        allow create: if isSignedIn() &&
+                         request.auth.uid == userId &&
+                         isValidId(histId) &&
+                         incoming().userId == request.auth.uid &&
+                         isValidHistoryItem(incoming());
+        allow delete: if isSignedIn() && request.auth.uid == userId && isValidId(histId);
+        allow update: if false;
+      }
+
+      // Active logged-in devices supporting remote logout
+      match /devices/{deviceId} {
+        allow get, list: if isSignedIn() && request.auth.uid == userId;
+        allow create, update: if isSignedIn() &&
+                                 request.auth.uid == userId &&
+                                 isValidId(deviceId) &&
+                                 incoming().userId == request.auth.uid &&
+                                 incoming().deviceId == deviceId &&
+                                 isValidDeviceSession(incoming());
+        allow delete: if isSignedIn() && request.auth.uid == userId && isValidId(deviceId);
+      }
+    }
+
+    // Public tipster leaderboard
+    match /tipsters/{tipsterId} {
+      allow get: if isValidId(tipsterId);
+      allow list: if true;
+      allow create, update: if isAdmin() && isValidId(tipsterId) && isValidTipster(incoming());
+      allow delete: if isAdmin() && isValidId(tipsterId);
+    }
+
+    // Public slips with bookingCodes map and slip_legs subcollection
+    match /slips/{slipId} {
+      allow get: if isValidId(slipId);
+      allow list: if true;
+      allow create: if isSignedIn() &&
+                       isValidId(slipId) &&
+                       isValidSlip(incoming()) &&
+                       incoming().keys().hasAll(['userId', 'tipsterId', 'tipsterName', 'title', 'totalOdds', 'status', 'isSlipOfDay', 'isAi', 'approved', 'createdAt']) &&
+                       incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                       (
+                         isAdmin() ||
+                         (incoming().userId == request.auth.uid && incoming().isSlipOfDay == false && incoming().isAi == false)
+                       );
+      allow update: if isSignedIn() &&
+                       isValidId(slipId) &&
+                       isValidSlip(incoming()) &&
+                       (
+                         isAdmin() ||
+                         (
+                           existing().userId == request.auth.uid &&
+                           incoming().userId == existing().userId &&
+                           incoming().createdAt == existing().createdAt &&
+                           incoming().isSlipOfDay == existing().isSlipOfDay &&
+                           incoming().isAi == existing().isAi &&
+                           incoming().status == existing().status &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['title', 'bookingCodes', 'updatedAt'])
+                         )
+                       );
+      allow delete: if isAdmin() && isValidId(slipId);
+
+      match /slip_legs/{legId} {
+        allow get: if isValidId(slipId) && isValidId(legId);
+        allow list: if true;
+        allow create: if isSignedIn() &&
+                         isValidId(slipId) &&
+                         isValidId(legId) &&
+                         isValidSlipLeg(incoming()) &&
+                         (
+                           isAdmin() ||
+                           (
+                             incoming().userId == request.auth.uid &&
+                             exists(/databases/$(database)/documents/slips/$(slipId)) &&
+                             get(/databases/$(database)/documents/slips/$(slipId)).data.userId == request.auth.uid
+                           )
+                         );
+        allow update, delete: if isAdmin() && isValidId(slipId) && isValidId(legId);
+      }
+    }
+
+    // User-scoped My Accas
+    match /my_accas/{accaId} {
+      allow get: if isSignedIn() && isValidId(accaId) && (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && resource.data.userId == request.auth.uid;
+      allow create: if isSignedIn() &&
+                       isValidId(accaId) &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().keys().hasAll(['userId', 'title', 'stakeTzs', 'totalOdds', 'potentialReturnTzs', 'bookmaker', 'legs', 'createdAt']) &&
+                       incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                       isValidMyAcca(incoming());
+      allow update: if isSignedIn() &&
+                       isValidId(accaId) &&
+                       isValidMyAcca(incoming()) &&
+                       (
+                         isAdmin() ||
+                         (
+                           existing().userId == request.auth.uid &&
+                           incoming().userId == existing().userId &&
+                           incoming().createdAt == existing().createdAt &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['title', 'stakeTzs', 'bookmaker', 'updatedAt'])
+                         )
+                       );
+      allow delete: if isSignedIn() && isValidId(accaId) && (existing().userId == request.auth.uid || isAdmin());
+    }
+
+    // Public slip comments (author-owned mutations)
+    match /comments/{commentId} {
+      allow get: if isValidId(commentId);
+      allow list: if true;
+      allow create: if isSignedIn() &&
+                       isValidId(commentId) &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                       isValidComment(incoming());
+      allow update: if isSignedIn() &&
+                       isValidId(commentId) &&
+                       isValidComment(incoming()) &&
+                       (
+                         isAdmin() ||
+                         (
+                           existing().userId == request.auth.uid &&
+                           incoming().userId == existing().userId &&
+                           incoming().slipId == existing().slipId &&
+                           incoming().createdAt == existing().createdAt &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['body', 'updatedAt'])
+                         )
+                       );
+      allow delete: if isSignedIn() && isValidId(commentId) && (existing().userId == request.auth.uid || isAdmin());
+    }
+
+    // Public likes (owner-only create/delete)
+    match /likes/{likeId} {
+      allow get: if isValidId(likeId);
+      allow list: if true;
+      allow create: if isSignedIn() &&
+                       isValidId(likeId) &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                       isValidLike(incoming());
+      allow delete: if isSignedIn() && isValidId(likeId) && (existing().userId == request.auth.uid || isAdmin());
+    }
+
+    // Public follows (owner-only create/delete)
+    match /follows/{followId} {
+      allow get: if isValidId(followId);
+      allow list: if true;
+      allow create: if isSignedIn() &&
+                       isValidId(followId) &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                       isValidFollow(incoming());
+      allow delete: if isSignedIn() && isValidId(followId) && (existing().userId == request.auth.uid || isAdmin());
+    }
+
+    // Broadcast notifications (admin publish)
+    match /notifications/{notifId} {
+      allow get: if isValidId(notifId);
+      allow list: if true;
+      allow create, update: if isAdmin() && isValidId(notifId) && isValidNotification(incoming());
+      allow delete: if isAdmin() && isValidId(notifId);
+    }
+
+    // Cached fixtures & live scores (Cloud Functions / Admin write; everyone read)
+    match /cached_fixtures/{fixtureId} {
+      allow get: if isValidId(fixtureId);
+      allow list: if true;
+      allow create, update: if isAdmin() && isValidId(fixtureId) && isValidFixture(incoming());
+      allow delete: if isAdmin() && isValidId(fixtureId);
+    }
+
+    match /cached_live/{fixtureId} {
+      allow get: if isValidId(fixtureId);
+      allow list: if true;
+      allow create, update: if isAdmin() && isValidId(fixtureId) && isValidFixture(incoming());
+      allow delete: if isAdmin() && isValidId(fixtureId);
+    }
+
+    // NAP of the Day picks (admin publish; everyone read)
+    match /nap_picks/{napId} {
+      allow get: if isValidId(napId);
+      allow list: if true;
+      allow create, update: if isAdmin() && isValidId(napId) && isValidNapPick(incoming());
+      allow delete: if isAdmin() && isValidId(napId);
+    }
+
+    // Per-bookmaker odds comparison rows (admin publish; everyone read)
+    match /odds_comparison/{entryId} {
+      allow get: if isValidId(entryId);
+      allow list: if true;
+      allow create, update: if isAdmin() && isValidId(entryId) && isValidOddsComparison(incoming());
+      allow delete: if isAdmin() && isValidId(entryId);
+    }
+
+    // Bookie click analytics (authenticated user or guest writes; admin reads)
+    match /bookie_clicks/{clickId} {
+      allow get, list: if isAdmin();
+      allow create: if isValidId(clickId) &&
+                       isValidBookieClick(incoming()) &&
+                       (
+                         (isSignedIn() && incoming().userId == request.auth.uid) ||
+                         (!isSignedIn() && incoming().userId == 'guest')
+                       );
+      allow update, delete: if false;
+    }
+
+    // Cached pasted slips (Cloud Functions / Admin write; everyone read to share cache & save credits)
+    match /pasted_slips/{cacheKey} {
+      allow get: if isValidId(cacheKey);
+      allow list: if true;
+      allow create, update: if isAdmin() && isValidId(cacheKey) && isValidPastedSlip(incoming());
+      allow delete: if isAdmin() && isValidId(cacheKey);
+    }
+
+    // Cached slip conversions (Cloud Functions / Admin write; everyone read to reuse conversions)
+    match /slip_conversions/{convId} {
+      allow get: if isValidId(convId);
+      allow list: if true;
+      allow create, update: if isAdmin() && isValidId(convId) && isValidSlipConversion(incoming());
+      allow delete: if isAdmin() && isValidId(convId);
+    }
+
+    // Paste slip & conversion analytics (append-only; admin reads)
+    match /slip_analytics/{eventId} {
+      allow get, list: if isAdmin();
+      allow create: if isValidId(eventId) &&
+                       isValidSlipAnalytic(incoming()) &&
+                       (
+                         (isSignedIn() && incoming().userId == request.auth.uid) ||
+                         (!isSignedIn() && incoming().userId == 'guest')
+                       );
+      allow update, delete: if false;
+    }
+
+    // User-saved pasted slips (owner isolated)
+    match /saved_slips/{savedId} {
+      allow get: if isSignedIn() && isValidId(savedId) && (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && resource.data.userId == request.auth.uid;
+      allow create: if isSignedIn() &&
+                       isValidId(savedId) &&
+                       incoming().userId == request.auth.uid &&
+                       isValidSavedSlip(incoming());
+      allow update: if isSignedIn() &&
+                       isValidId(savedId) &&
+                       existing().userId == request.auth.uid &&
+                       incoming().userId == existing().userId &&
+                       isValidSavedSlip(incoming());
+      allow delete: if isSignedIn() && isValidId(savedId) && (existing().userId == request.auth.uid || isAdmin());
+    }
+
+    // User-followed pasted slips for live notifications (owner isolated)
+    match /followed_slips/{followId} {
+      allow get: if isSignedIn() && isValidId(followId) && (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && resource.data.userId == request.auth.uid;
+      allow create: if isSignedIn() &&
+                       isValidId(followId) &&
+                       incoming().userId == request.auth.uid &&
+                       isValidFollowedSlip(incoming());
+      allow delete: if isSignedIn() && isValidId(followId) && (existing().userId == request.auth.uid || isAdmin());
+      allow update: if false;
+    }
+
+    // Admin-only hidden system status & credit metrics (/admin/system)
+    match /system_metrics/{metricId} {
+      allow get, list: if isAdmin();
+      allow create, update, delete: if isAdmin() && isValidId(metricId);
+    }
+  }
+}

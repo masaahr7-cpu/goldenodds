@@ -1,0 +1,488 @@
+{
+  "entities": {
+    "User": {
+      "title": "User",
+      "description": "Authenticated user profile with private contact details and default bookmaker preference.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID matching document ID." },
+        "name": { "type": "string", "description": "Display name." },
+        "email": { "type": "string", "description": "User email address." },
+        "phone": { "type": "string", "description": "Optional phone number (+255...)." },
+        "role": { "type": "string", "enum": ["user", "challenger", "founder", "admin", "ai"], "description": "Role tier." },
+        "defaultBookie": { "type": "string", "description": "Preferred Tanzanian bookmaker." },
+        "avatar": { "type": "string", "description": "Avatar initials." },
+        "is18": { "type": "boolean", "description": "18+ confirmation flag." },
+        "fcmToken": { "type": "string", "description": "Optional FCM push token." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on creation." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on update." }
+      },
+      "required": ["userId", "name", "role", "defaultBookie", "is18", "createdAt"]
+    },
+    "Tipster": {
+      "title": "Tipster",
+      "description": "Public tipster leaderboard record.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "title": { "type": "string" },
+        "roi": { "type": "number" },
+        "hitRate": { "type": "integer" },
+        "settled": { "type": "integer" },
+        "won": { "type": "integer" },
+        "isAi": { "type": "boolean" },
+        "isFounder": { "type": "boolean" },
+        "badge": { "type": "string" },
+        "weeklyProfit": { "type": "number" },
+        "streak": { "type": "string" },
+        "napProfit": { "type": "number" },
+        "napRecord": { "type": "string" },
+        "accaProfit": { "type": "number" },
+        "accaRecord": { "type": "string" },
+        "followersCount": { "type": "integer" },
+        "sparklineCsv": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "roi", "hitRate", "settled", "won", "isAi", "isFounder"]
+    },
+    "Slip": {
+      "title": "Slip",
+      "description": "Accumulator slip with embedded bookingCodes map and slip_legs subcollection.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "tipsterId": { "type": "string" },
+        "tipsterName": { "type": "string" },
+        "tipsterRole": { "type": "string" },
+        "title": { "type": "string" },
+        "totalOdds": { "type": "number" },
+        "status": { "type": "string", "enum": ["PENDING", "WON", "LOST", "VOID"] },
+        "isSlipOfDay": { "type": "boolean" },
+        "isAi": { "type": "boolean" },
+        "approved": { "type": "boolean" },
+        "timeLabel": { "type": "string" },
+        "bookingCodes": { "type": "object", "description": "Map of bookmaker name to booking code string." },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "tipsterId", "tipsterName", "title", "totalOdds", "status", "isSlipOfDay", "isAi", "approved", "createdAt"]
+    },
+    "SlipLeg": {
+      "title": "SlipLeg",
+      "description": "Individual prediction leg inside a slip subcollection.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "fixtureId": { "type": "string" },
+        "home": { "type": "string" },
+        "away": { "type": "string" },
+        "league": { "type": "string" },
+        "market": { "type": "string" },
+        "selection": { "type": "string" },
+        "odds": { "type": "number" },
+        "kickoff": { "type": "string" },
+        "result": { "type": "string", "enum": ["PENDING", "WON", "LOST", "VOID"] }
+      },
+      "required": ["userId", "home", "away", "league", "market", "selection", "odds"]
+    },
+    "MyAcca": {
+      "title": "MyAcca",
+      "description": "User-saved personal accumulator from My Acca drawer.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "title": { "type": "string" },
+        "stakeTzs": { "type": "integer" },
+        "totalOdds": { "type": "number" },
+        "potentialReturnTzs": { "type": "integer" },
+        "bookmaker": { "type": "string" },
+        "legs": { "type": "array", "description": "Bounded list (max 25) of leg maps." },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "title", "stakeTzs", "totalOdds", "potentialReturnTzs", "bookmaker", "legs", "createdAt"]
+    },
+    "Comment": {
+      "title": "Comment",
+      "description": "User comment on a prediction slip.",
+      "type": "object",
+      "properties": {
+        "slipId": { "type": "string" },
+        "userId": { "type": "string" },
+        "authorName": { "type": "string" },
+        "body": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["slipId", "userId", "authorName", "body", "createdAt"]
+    },
+    "Like": {
+      "title": "Like",
+      "description": "User like on a slip.",
+      "type": "object",
+      "properties": {
+        "slipId": { "type": "string" },
+        "userId": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["slipId", "userId", "createdAt"]
+    },
+    "Follow": {
+      "title": "Follow",
+      "description": "User follow relationship to a tipster.",
+      "type": "object",
+      "properties": {
+        "tipsterId": { "type": "string" },
+        "userId": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["tipsterId", "userId", "createdAt"]
+    },
+    "Notification": {
+      "title": "Notification",
+      "description": "Broadcast notification item for bell inbox.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string" },
+        "body": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "body", "createdAt"]
+    },
+    "CachedFixture": {
+      "title": "CachedFixture",
+      "description": "Cached upcoming or live football fixture synced by Cloud Functions or Admin.",
+      "type": "object",
+      "properties": {
+        "home": { "type": "string" },
+        "away": { "type": "string" },
+        "homeShort": { "type": "string" },
+        "awayShort": { "type": "string" },
+        "homeLogo": { "type": "string" },
+        "awayLogo": { "type": "string" },
+        "league": { "type": "string" },
+        "status": { "type": "string" },
+        "minute": { "type": "string" },
+        "homeScore": { "type": "integer" },
+        "awayScore": { "type": "integer" },
+        "kickoff": { "type": "string" },
+        "possessionHome": { "type": "integer" },
+        "possessionAway": { "type": "integer" },
+        "shotsHome": { "type": "integer" },
+        "shotsAway": { "type": "integer" },
+        "sotHome": { "type": "integer" },
+        "sotAway": { "type": "integer" },
+        "passesHome": { "type": "integer" },
+        "passesAway": { "type": "integer" },
+        "probHome": { "type": "integer" },
+        "probDraw": { "type": "integer" },
+        "probAway": { "type": "integer" },
+        "sourceApi": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["home", "away", "league", "status", "sourceApi", "updatedAt"]
+    },
+    "NapPick": {
+      "title": "NapPick",
+      "description": "Daily best-bet NAP selection per tipster.",
+      "type": "object",
+      "properties": {
+        "tipsterId": { "type": "string" },
+        "tipsterName": { "type": "string" },
+        "label": { "type": "string" },
+        "fixtureId": { "type": "string" },
+        "home": { "type": "string" },
+        "away": { "type": "string" },
+        "league": { "type": "string" },
+        "market": { "type": "string" },
+        "selection": { "type": "string" },
+        "odds": { "type": "number" },
+        "confidenceNote": { "type": "string" },
+        "kickoff": { "type": "string" },
+        "isAi": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["tipsterId", "label", "home", "away", "market", "selection", "odds"]
+    },
+    "OddsComparison": {
+      "title": "OddsComparison",
+      "description": "Per-bookmaker odds table row for a fixture.",
+      "type": "object",
+      "properties": {
+        "fixtureId": { "type": "string" },
+        "bookmaker": { "type": "string" },
+        "oddsHome": { "type": "number" },
+        "oddsDraw": { "type": "number" },
+        "oddsAway": { "type": "number" },
+        "oddsOver25": { "type": "number" },
+        "oddsUnder25": { "type": "number" },
+        "oddsBttsYes": { "type": "number" },
+        "oddsBttsNo": { "type": "number" }
+      },
+      "required": ["fixtureId", "bookmaker", "oddsHome", "oddsDraw", "oddsAway"]
+    },
+    "PastedSlip": {
+      "title": "PastedSlip",
+      "description": "Shared cache of parsed booking slips keyed by bookmaker and code.",
+      "type": "object",
+      "properties": {
+        "cacheKey": { "type": "string" },
+        "bookmakerKey": { "type": "string" },
+        "bookmakerName": { "type": "string" },
+        "country": { "type": "string" },
+        "code": { "type": "string" },
+        "totalOdds": { "type": "number" },
+        "legsCount": { "type": "integer" },
+        "legs": { "type": "array" },
+        "startsLabelEat": { "type": "string" },
+        "viewCount": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["cacheKey", "bookmakerKey", "code", "totalOdds", "legs"]
+    },
+    "SlipConversion": {
+      "title": "SlipConversion",
+      "description": "Cached slip conversion keyed by source_code_target.",
+      "type": "object",
+      "properties": {
+        "cacheKey": { "type": "string" },
+        "fromBookie": { "type": "string" },
+        "toBookie": { "type": "string" },
+        "sourceCode": { "type": "string" },
+        "convertedCode": { "type": "string" },
+        "deepLink": { "type": "string" },
+        "totalOdds": { "type": "number" },
+        "failedLegs": { "type": "array" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["cacheKey", "fromBookie", "toBookie", "sourceCode"]
+    },
+    "SlipAnalytic": {
+      "title": "SlipAnalytic",
+      "description": "Append-only view/convert analytics event for trending slips and admin metrics.",
+      "type": "object",
+      "properties": {
+        "eventType": { "type": "string", "enum": ["view", "convert"] },
+        "bookmakerName": { "type": "string" },
+        "code": { "type": "string" },
+        "dateKey": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["eventType", "bookmakerName", "code", "dateKey", "createdAt"]
+    },
+    "SavedSlip": {
+      "title": "SavedSlip",
+      "description": "User-saved pasted slip.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "cacheKey": { "type": "string" },
+        "code": { "type": "string" },
+        "bookmakerName": { "type": "string" },
+        "totalOdds": { "type": "number" },
+        "legs": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "cacheKey", "code", "bookmakerName"]
+    },
+    "FollowedSlip": {
+      "title": "FollowedSlip",
+      "description": "User live-score follow subscription for a pasted slip.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "cacheKey": { "type": "string" },
+        "code": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "cacheKey", "code"]
+    },
+    "SystemMetric": {
+      "title": "SystemMetric",
+      "description": "Admin-only daily white-label slip service metrics.",
+      "type": "object",
+      "properties": {
+        "dateKey": { "type": "string" },
+        "online": { "type": "boolean" },
+        "creditsRemaining": { "type": "integer" },
+        "viewsToday": { "type": "integer" },
+        "conversionsToday": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["dateKey", "viewsToday", "conversionsToday"]
+    },
+    "ActiveAcca": {
+      "title": "ActiveAcca",
+      "description": "Live synced My Acca draft shared across Android, Web, and iOS.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "stakeTzs": { "type": "integer" },
+        "totalOdds": { "type": "number" },
+        "bookmaker": { "type": "string" },
+        "legs": { "type": "array" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "stakeTzs", "totalOdds", "bookmaker", "legs"]
+    },
+    "Favourite": {
+      "title": "Favourite",
+      "description": "User favourite slip, tipster, or match synced across devices.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "favId": { "type": "string" },
+        "kind": { "type": "string", "enum": ["slip", "tipster", "match"] },
+        "title": { "type": "string" },
+        "subtitle": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "favId", "kind", "title"]
+    },
+    "ConvertedCode": {
+      "title": "ConvertedCode",
+      "description": "Personal converted booking code history entry.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "fromBookie": { "type": "string" },
+        "toBookie": { "type": "string" },
+        "sourceCode": { "type": "string" },
+        "convertedCode": { "type": "string" },
+        "totalOdds": { "type": "number" },
+        "deepLink": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "fromBookie", "toBookie", "sourceCode", "convertedCode"]
+    },
+    "HistoryItem": {
+      "title": "HistoryItem",
+      "description": "Personal activity history item (view, convert, save, acca).",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "action": { "type": "string" },
+        "code": { "type": "string" },
+        "bookmakerName": { "type": "string" },
+        "title": { "type": "string" },
+        "totalOdds": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "action", "title"]
+    },
+    "DeviceSession": {
+      "title": "DeviceSession",
+      "description": "Active logged-in device session supporting remote logout.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "deviceId": { "type": "string" },
+        "deviceName": { "type": "string" },
+        "platform": { "type": "string", "enum": ["android", "web", "ios"] },
+        "appVersion": { "type": "string" },
+        "revoked": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "lastActiveAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "deviceId", "deviceName", "platform", "revoked"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/User" },
+      "description": "Private user profiles isolated by UID."
+    },
+    "/users/{userId}/active_acca/{docId}": {
+      "schema": { "$ref": "#/entities/ActiveAcca" },
+      "description": "Real-time synced active My Acca draft."
+    },
+    "/users/{userId}/favourites/{favId}": {
+      "schema": { "$ref": "#/entities/Favourite" },
+      "description": "User favourite slips, tipsters, and matches."
+    },
+    "/users/{userId}/converted_codes/{convId}": {
+      "schema": { "$ref": "#/entities/ConvertedCode" },
+      "description": "User converted booking codes synced across devices."
+    },
+    "/users/{userId}/history/{histId}": {
+      "schema": { "$ref": "#/entities/HistoryItem" },
+      "description": "User activity history synced across devices."
+    },
+    "/users/{userId}/devices/{deviceId}": {
+      "schema": { "$ref": "#/entities/DeviceSession" },
+      "description": "Logged-in device sessions with remote logout."
+    },
+    "/tipsters/{tipsterId}": {
+      "schema": { "$ref": "#/entities/Tipster" },
+      "description": "Public tipster rankings and Hot Tipsters metrics."
+    },
+    "/slips/{slipId}": {
+      "schema": { "$ref": "#/entities/Slip" },
+      "description": "Public prediction slips with bookingCodes map."
+    },
+    "/slips/{slipId}/slip_legs/{legId}": {
+      "schema": { "$ref": "#/entities/SlipLeg" },
+      "description": "Subcollection of prediction legs for each slip."
+    },
+    "/my_accas/{accaId}": {
+      "schema": { "$ref": "#/entities/MyAcca" },
+      "description": "User-private saved My Acca accumulators."
+    },
+    "/comments/{commentId}": {
+      "schema": { "$ref": "#/entities/Comment" },
+      "description": "Public slip comments with author-owned writes."
+    },
+    "/likes/{likeId}": {
+      "schema": { "$ref": "#/entities/Like" },
+      "description": "Slip likes keyed by slipId_userId."
+    },
+    "/follows/{followId}": {
+      "schema": { "$ref": "#/entities/Follow" },
+      "description": "Tipster follows keyed by tipsterId_userId."
+    },
+    "/notifications/{notifId}": {
+      "schema": { "$ref": "#/entities/Notification" },
+      "description": "Public inbox notifications published by admins."
+    },
+    "/cached_fixtures/{fixtureId}": {
+      "schema": { "$ref": "#/entities/CachedFixture" },
+      "description": "Cached upcoming fixtures synced by Cloud Functions / Admin."
+    },
+    "/cached_live/{fixtureId}": {
+      "schema": { "$ref": "#/entities/CachedFixture" },
+      "description": "Cached live matches synced by Cloud Functions / Admin."
+    },
+    "/nap_picks/{napId}": {
+      "schema": { "$ref": "#/entities/NapPick" },
+      "description": "Daily NAP picks."
+    },
+    "/odds_comparison/{entryId}": {
+      "schema": { "$ref": "#/entities/OddsComparison" },
+      "description": "Per-bookmaker odds comparison rows."
+    },
+    "/pasted_slips/{cacheKey}": {
+      "schema": { "$ref": "#/entities/PastedSlip" },
+      "description": "Shared cache of parsed booking slips."
+    },
+    "/slip_conversions/{convId}": {
+      "schema": { "$ref": "#/entities/SlipConversion" },
+      "description": "Shared cache of converted booking slips."
+    },
+    "/slip_analytics/{eventId}": {
+      "schema": { "$ref": "#/entities/SlipAnalytic" },
+      "description": "Append-only view and conversion telemetry."
+    },
+    "/saved_slips/{savedId}": {
+      "schema": { "$ref": "#/entities/SavedSlip" },
+      "description": "User-private saved pasted slips."
+    },
+    "/followed_slips/{followId}": {
+      "schema": { "$ref": "#/entities/FollowedSlip" },
+      "description": "User-private live-followed pasted slips."
+    },
+    "/system_metrics/{metricId}": {
+      "schema": { "$ref": "#/entities/SystemMetric" },
+      "description": "Admin-only daily slip service status metrics."
+    }
+  }
+}
