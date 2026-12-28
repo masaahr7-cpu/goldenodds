@@ -1,18 +1,21 @@
 // GOLDENODDS Web & iOS PWA — shared One Account backend with Android app.
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.5/firebase-app.js";
 import {
+  browserLocalPersistence,
   createUserWithEmailAndPassword,
   getAuth,
+  getRedirectResult,
   GoogleAuthProvider,
   isSignInWithEmailLink,
   onAuthStateChanged,
   RecaptchaVerifier,
   sendPasswordResetEmail,
   sendSignInLinkToEmail,
+  setPersistence,
   signInWithEmailAndPassword,
   signInWithEmailLink,
   signInWithPhoneNumber,
-  signInWithPopup,
+  signInWithRedirect,
   signOut
 } from "https://www.gstatic.com/firebasejs/10.12.5/firebase-auth.js";
 import {
@@ -72,6 +75,7 @@ import {
 
 const fbApp = initializeApp(FIREBASE_CONFIG);
 const auth = getAuth(fbApp);
+const authPersistenceReady = setPersistence(auth, browserLocalPersistence).catch(() => {});
 const db = initializeFirestore(fbApp, {}, DATABASE_ID);
 
 // ---------- Device Identity ----------
@@ -1143,11 +1147,19 @@ const actions = {
   },
   async googleLogin() {
     state.authError = "";
+    state.authNotice = "";
+    if (!state.ageOk) {
+      state.authError = "Please confirm you are 18 years or older.";
+      return render();
+    }
     try {
-      await signInWithPopup(auth, new GoogleAuthProvider());
-      showToast("Signed in & synced!");
+      await authPersistenceReady;
+      await setPersistence(auth, browserLocalPersistence);
+      const provider = new GoogleAuthProvider();
+      provider.setCustomParameters({ prompt: "select_account" });
+      await signInWithRedirect(auth, provider);
     } catch {
-      state.authError = "Sign-in cancelled or blocked by popup settings.";
+      state.authError = "Google sign-in failed - please use Email login or allow popups for goldenodds.co.tz";
       render();
     }
   },
@@ -1484,11 +1496,29 @@ async function handleEmailLinkIfPresent() {
   }
 }
 
+async function handleRedirectResult() {
+  try {
+    await authPersistenceReady;
+    const result = await getRedirectResult(auth);
+    if (result?.user) {
+      state.authError = "";
+      state.authNotice = "";
+      state.user = result.user;
+      showToast("Signed in & synced!");
+      if (state.route === "/account") render();
+    }
+  } catch {
+    state.authError = "Google sign-in failed - please use Email login or allow popups for goldenodds.co.tz";
+    render();
+  }
+}
+
 function init() {
   wireShellEvents();
   setupInstallPrompt();
   setupNetworkBanner();
   registerServiceWorker();
+  handleRedirectResult();
   handleEmailLinkIfPresent();
 
   const initial = parseRoute(location.pathname);
@@ -1513,6 +1543,7 @@ function init() {
   onAuthStateChanged(auth, async (user) => {
     state.user = user || null;
     if (user) {
+      state.authError = "";
       await ensureUserProfile(user);
       await registerThisDevice(user);
       attachUserListeners(user);

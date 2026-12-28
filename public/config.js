@@ -1,9 +1,16 @@
 // Shared GOLDENODDS configuration for Web & iOS PWA (same backend as Android app).
 // No private API keys or third-party provider names are stored in client code.
 
+const PROD_AUTH_DOMAIN = "www.goldenodds.co.tz";
+const resolvedAuthDomain =
+  typeof window !== "undefined" &&
+  (window.location.hostname === "www.goldenodds.co.tz" || window.location.hostname === "goldenodds.co.tz")
+    ? window.location.hostname
+    : PROD_AUTH_DOMAIN;
+
 export const FIREBASE_CONFIG = {
   apiKey: "AIzaSyAq8jyssc5_wi1RjFWHIxlglH6MIElhHAs",
-  authDomain: "com-aistudio-goldenodds-a18ed.firebaseapp.com",
+  authDomain: resolvedAuthDomain,
   projectId: "com-aistudio-goldenodds-a18ed",
   storageBucket: "com-aistudio-goldenodds-a18ed.firebasestorage.app",
   messagingSenderId: "576945264413",
