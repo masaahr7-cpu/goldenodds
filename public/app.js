@@ -57,6 +57,7 @@ import {
   downloadSlipImage,
   enrichSlipWithLive,
   formatSlipShareText,
+  getCachedSportyBetSlip,
   getGuestQuotaRemaining,
   parseSlipInput,
   viewSlipViaBackend
@@ -74,11 +75,330 @@ import {
   renderTipsters
 } from "./views.js";
 
+// Local-only fast auth flag (no Firebase Auth calls when true; Firebase files stay intact)
+const USE_LOCAL_AUTH = true;
+const LOCAL_USERS_KEY = "goldenodds_users";
+const LOCAL_SESSION_KEY = "goldenodds_session";
+const LOCAL_USER_DATA_PREFIX = "goldenodds_userdata_";
+const LEADERBOARD_LOCAL_KEY = "goldenodds_leaderboard";
+const LEADERBOARD_REST_URL = `https://firestore.googleapis.com/v1/projects/${FIREBASE_CONFIG.projectId}/databases/${DATABASE_ID}/documents/leaderboard`;
+
 const fbApp = initializeApp(FIREBASE_CONFIG);
-const auth = getAuth(fbApp);
+const auth = USE_LOCAL_AUTH ? null : getAuth(fbApp);
 const STAY_LOGGED_KEY = "go_stay_logged_in";
 const SESSION_BACKUP_KEY = "go_auth_session";
 const LOCAL_SLIPS_KEY = "go_manual_slips";
+
+function safeLeaderboardDocId(username) {
+  return String(username || "")
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]/g, "_")
+    .replace(/^_+|_+$/g, "")
+    .slice(0, 40);
+}
+
+function cleanLeaderboardUsername(raw) {
+  return String(raw || "")
+    .replace(/[^a-zA-Z0-9_.\- ]/g, "")
+    .trim()
+    .slice(0, 30);
+}
+
+function sortLeaderboardTop10(entries) {
+  return [...(Array.isArray(entries) ? entries : [])]
+    .filter((e) => e && e.username)
+    .map((e) => ({
+      id: e.id || safeLeaderboardDocId(e.username),
+      username: cleanLeaderboardUsername(e.username) || "Player",
+      points: Math.max(0, Math.round(Number(e.points) || 0)),
+      wins: Math.max(0, Math.round(Number(e.wins) || 0)),
+      date: String(e.date || "")
+    }))
+    .sort((a, b) => (b.points - a.points) || (b.wins - a.wins) || a.username.localeCompare(b.username))
+    .slice(0, 10);
+}
+
+function loadLocalLeaderboard() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(LEADERBOARD_LOCAL_KEY) || "[]");
+    return sortLeaderboardTop10(Array.isArray(raw) ? raw : []);
+  } catch {
+    return [];
+  }
+}
+
+function saveLocalLeaderboard(entries) {
+  const top10 = sortLeaderboardTop10(entries);
+  try {
+    localStorage.setItem(LEADERBOARD_LOCAL_KEY, JSON.stringify(top10));
+  } catch {}
+  return top10;
+}
+
+function parseFirestoreLeaderboardDoc(docItem) {
+  const f = docItem?.fields || {};
+  const idPart = String(docItem?.name || "").split("/").pop() || "";
+  const username = cleanLeaderboardUsername(f.username?.stringValue || idPart || "Player") || "Player";
+  const points = Number(f.points?.integerValue ?? f.points?.doubleValue ?? 0);
+  const wins = Number(f.wins?.integerValue ?? f.wins?.doubleValue ?? 0);
+  return {
+    id: idPart || safeLeaderboardDocId(username),
+    username,
+    points: Number.isFinite(points) ? Math.max(0, Math.round(points)) : 0,
+    wins: Number.isFinite(wins) ? Math.max(0, Math.round(wins)) : 0,
+    date: String(f.date?.stringValue || "")
+  };
+}
+
+function isWinningSlip(slip) {
+  if (!slip) return false;
+  if (String(slip.status || "").toUpperCase() === "WON") return true;
+  const legs = Array.isArray(slip.legs) ? slip.legs : [];
+  return legs.length > 0 && legs.every((l) => String(l?.status || l?.result || "").toUpperCase() === "WON");
+}
+
+function upsertLocalLeaderboardEntry({ username, points, wins = 1, date = new Date().toISOString() }) {
+  const cleanName = cleanLeaderboardUsername(username);
+  const id = safeLeaderboardDocId(cleanName);
+  if (!id || cleanName.length < 2) return loadLocalLeaderboard();
+  const current = loadLocalLeaderboard();
+  const existing = current.find((e) => safeLeaderboardDocId(e.username) === id);
+  const addPts = Math.min(5000, Math.max(0, Math.round(Number(points) || 0)));
+  const addWins = Math.min(10, Math.max(0, Math.round(Number(wins) || 0)));
+  const nextEntry = {
+    id,
+    username: cleanName,
+    points: Math.min(10000000, (existing ? existing.points : 0) + addPts),
+    wins: Math.min(100000, (existing ? existing.wins : 0) + addWins),
+    date
+  };
+  const merged = [nextEntry, ...current.filter((e) => safeLeaderboardDocId(e.username) !== id)];
+  return saveLocalLeaderboard(merged);
+}
+
+async function fetchGlobalLeaderboard() {
+  state.leaderboardLoading = true;
+  if (state.route === "/ranks") render();
+
+  // 1) Try Vercel serverless API (/api/leaderboard)
+  try {
+    const apiRes = await fetch("/api/leaderboard", { method: "GET", headers: { Accept: "application/json" } });
+    if (apiRes.ok) {
+      const data = await apiRes.json();
+      if (data && data.success && Array.isArray(data.leaderboard)) {
+        state.leaderboard = saveLocalLeaderboard(data.leaderboard);
+        state.leaderboardSource = "global";
+        state.leaderboardLoading = false;
+        if (state.route === "/ranks") render();
+        return state.leaderboard;
+      }
+    }
+  } catch {}
+
+  // 2) Fallback: Direct Firestore REST API (no Auth required)
+  try {
+    const fsRes = await fetch(`${LEADERBOARD_REST_URL}?pageSize=100`, {
+      method: "GET",
+      headers: { Accept: "application/json" }
+    });
+    if (fsRes.ok) {
+      const data = await fsRes.json();
+      const docs = Array.isArray(data?.documents) ? data.documents : [];
+      const parsed = docs.map(parseFirestoreLeaderboardDoc);
+      state.leaderboard = saveLocalLeaderboard(parsed);
+      state.leaderboardSource = "global";
+      state.leaderboardLoading = false;
+      if (state.route === "/ranks") render();
+      return state.leaderboard;
+    }
+  } catch {}
+
+  // 3) Offline / failure fallback: localStorage goldenodds_leaderboard (never blank if cached)
+  state.leaderboard = loadLocalLeaderboard();
+  state.leaderboardSource = "local";
+  state.leaderboardLoading = false;
+  if (state.route === "/ranks") render();
+  return state.leaderboard;
+}
+
+async function submitLeaderboardWin({ username, points, wins = 1, date = new Date().toISOString() }) {
+  const cleanName = cleanLeaderboardUsername(username);
+  const docId = safeLeaderboardDocId(cleanName);
+  const addPts = Math.min(5000, Math.max(10, Math.round(Number(points) || 10)));
+  const addWins = Math.min(10, Math.max(1, Math.round(Number(wins) || 1)));
+  if (!docId || cleanName.length < 2) return { ok: false, source: "invalid" };
+
+  // Immediately update local cache so offline users never lose their rank
+  state.leaderboard = upsertLocalLeaderboardEntry({ username: cleanName, points: addPts, wins: addWins, date });
+  render();
+
+  // 1) Try Vercel serverless API (/api/leaderboard)
+  try {
+    const apiRes = await fetch("/api/leaderboard", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username: cleanName, points: addPts, wins: addWins, date })
+    });
+    if (apiRes.ok) {
+      const data = await apiRes.json();
+      if (data && data.success && Array.isArray(data.leaderboard)) {
+        state.leaderboard = saveLocalLeaderboard(data.leaderboard);
+        state.leaderboardSource = "global";
+        render();
+        return { ok: true, source: "global" };
+      }
+    }
+  } catch {}
+
+  // 2) Fallback: Direct Firestore REST API (no Auth required)
+  try {
+    let prevPoints = 0;
+    let prevWins = 0;
+    const getRes = await fetch(`${LEADERBOARD_REST_URL}/${encodeURIComponent(docId)}`, {
+      method: "GET",
+      headers: { Accept: "application/json" }
+    });
+    if (getRes.ok) {
+      const existing = parseFirestoreLeaderboardDoc(await getRes.json());
+      prevPoints = existing.points;
+      prevWins = existing.wins;
+    }
+    const nextPoints = Math.min(10000000, prevPoints + addPts);
+    const nextWins = Math.min(100000, prevWins + addWins);
+    const patchUrl =
+      `${LEADERBOARD_REST_URL}/${encodeURIComponent(docId)}` +
+      `?updateMask.fieldPaths=username&updateMask.fieldPaths=points&updateMask.fieldPaths=wins&updateMask.fieldPaths=date`;
+    const patchRes = await fetch(patchUrl, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        fields: {
+          username: { stringValue: cleanName },
+          points: { integerValue: String(nextPoints) },
+          wins: { integerValue: String(nextWins) },
+          date: { stringValue: date }
+        }
+      })
+    });
+    if (patchRes.ok) {
+      await fetchGlobalLeaderboard();
+      return { ok: true, source: "global" };
+    }
+  } catch {}
+
+  state.leaderboardSource = "local";
+  render();
+  return { ok: false, source: "local" };
+}
+
+function formatLocalDisplayName(raw) {
+  const s = String(raw || "").trim();
+  if (!s) return "Member";
+  return s === s.toLowerCase() ? s.charAt(0).toUpperCase() + s.slice(1) : s;
+}
+
+async function hashPasswordSha256(password) {
+  const data = new TextEncoder().encode(String(password || ""));
+  if (typeof crypto !== "undefined" && crypto.subtle && typeof crypto.subtle.digest === "function") {
+    const digest = await crypto.subtle.digest("SHA-256", data);
+    return Array.from(new Uint8Array(digest))
+      .map((b) => b.toString(16).padStart(2, "0"))
+      .join("");
+  }
+  throw new Error("SHA-256 not available in this browser.");
+}
+
+function readLocalUsers() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(LOCAL_USERS_KEY) || "{}");
+    return raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveLocalUsers(users) {
+  localStorage.setItem(LOCAL_USERS_KEY, JSON.stringify(users || {}));
+}
+
+function readLocalSession() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(LOCAL_SESSION_KEY) || "null");
+    return raw && raw.username ? raw : null;
+  } catch {
+    return null;
+  }
+}
+
+function saveLocalSession(session) {
+  if (!session) {
+    localStorage.removeItem(LOCAL_SESSION_KEY);
+    return;
+  }
+  localStorage.setItem(LOCAL_SESSION_KEY, JSON.stringify(session));
+}
+
+function buildLocalUser(session) {
+  const key = String(session.username || "").toLowerCase().trim();
+  const displayName = session.displayName || formatLocalDisplayName(session.username);
+  return {
+    uid: key,
+    username: key,
+    displayName,
+    email: "",
+    emailVerified: false,
+    isLocal: true
+  };
+}
+
+function loadLocalUserData(usernameKey) {
+  try {
+    const raw = JSON.parse(localStorage.getItem(`${LOCAL_USER_DATA_PREFIX}${usernameKey}`) || "null");
+    if (raw && typeof raw === "object") {
+      return {
+        savedSlips: Array.isArray(raw.savedSlips) ? raw.savedSlips : [],
+        mySlips: Array.isArray(raw.mySlips) ? raw.mySlips : [],
+        convertedCodes: Array.isArray(raw.convertedCodes) ? raw.convertedCodes : [],
+        history: Array.isArray(raw.history) ? raw.history : []
+      };
+    }
+  } catch {}
+  return { savedSlips: [], mySlips: [], convertedCodes: [], history: [] };
+}
+
+function saveLocalUserData(usernameKey) {
+  if (!usernameKey) return;
+  try {
+    localStorage.setItem(
+      `${LOCAL_USER_DATA_PREFIX}${usernameKey}`,
+      JSON.stringify({
+        savedSlips: (state.savedSlips || []).slice(0, 50),
+        mySlips: (state.mySlips || []).slice(0, 50),
+        convertedCodes: (state.convertedCodes || []).slice(0, 50),
+        history: (state.history || []).slice(0, 50)
+      })
+    );
+  } catch {}
+}
+
+function applyLocalSessionToState(session) {
+  const user = buildLocalUser(session);
+  state.user = user;
+  state.profile = {
+    name: user.displayName,
+    username: user.username,
+    role: "USER",
+    defaultBookie: state.defaultBookie
+  };
+  const data = loadLocalUserData(user.uid);
+  state.savedSlips = data.savedSlips;
+  state.mySlips = data.mySlips;
+  state.convertedCodes = data.convertedCodes;
+  state.history = data.history;
+  state.devices = [];
+  state.authError = "";
+  state.authNotice = "";
+}
 
 function readStayLoggedIn() {
   return localStorage.getItem(STAY_LOGGED_KEY) !== "0";
@@ -128,6 +448,7 @@ function saveLocalManualSlips(list) {
 }
 
 function applyAuthPersistence(stay = readStayLoggedIn()) {
+  if (USE_LOCAL_AUTH || !auth) return Promise.resolve();
   const mode = stay ? browserLocalPersistence : browserSessionPersistence;
   return setPersistence(auth, mode).catch(() => {});
 }
@@ -180,7 +501,7 @@ function formatAuthError(err, mode = "login") {
   return "Could not sign in. Check your details and internet connection.";
 }
 
-const authPersistenceReady = applyAuthPersistence(readStayLoggedIn());
+const authPersistenceReady = USE_LOCAL_AUTH ? Promise.resolve() : applyAuthPersistence(readStayLoggedIn());
 const db = initializeFirestore(fbApp, {}, DATABASE_ID);
 
 // ---------- Device Identity ----------
@@ -249,6 +570,9 @@ const state = {
   stakeTzs: localDraft.stakeTzs,
   publicSlips: [],
   tipsters: [],
+  leaderboard: loadLocalLeaderboard(),
+  leaderboardSource: "local",
+  leaderboardLoading: false,
   notifications: [],
   trendingSlips: [],
   manualFixtures: [],
@@ -290,6 +614,7 @@ const state = {
   lastCreateCodeAt: 0,
   activeConversions: {},
   convertingTo: "",
+  convertTargetKey: "1xbet",
   guestRemaining: getGuestQuotaRemaining(),
   convInput: "",
   convFromBookie: "SportyBet TZ",
@@ -297,6 +622,7 @@ const state = {
   convLoading: false,
   convResult: null,
   authTab: "login",
+  useLocalAuth: USE_LOCAL_AUTH,
   ageOk: false,
   stayLoggedIn: readStayLoggedIn(),
   authError: "",
@@ -358,6 +684,7 @@ function updateSeoForRoute(route, slipParams) {
 }
 
 function go(path, replace = false) {
+  const prevRoute = state.route;
   const parsed = parseRoute(path);
   state.route = parsed.route;
   state.slipRouteParams = parsed.slipParams;
@@ -366,13 +693,18 @@ function go(path, replace = false) {
   else if (location.pathname !== path) history.pushState({}, "", path);
   updateSeoForRoute(parsed.route, parsed.slipParams);
   render();
-  window.scrollTo({ top: 0, behavior: "auto" });
+  if (prevRoute !== parsed.route) {
+    window.scrollTo({ top: 0, behavior: "auto" });
+  }
 
   if (parsed.slipParams) {
     const b = findBookie(parsed.slipParams.bookieKey);
     state.pasteBookie = b.name;
     state.pasteRaw = parsed.slipParams.code;
     viewPastedSlip(false);
+  }
+  if (parsed.route === "/ranks") {
+    fetchGlobalLeaderboard();
   }
   if (parsed.route === "/admin/system") {
     refreshSystemMetrics();
@@ -392,20 +724,28 @@ function rebuildLiveMatches() {
   const manual = state.liveDayOffset === 0 ? state.manualFixtures : [];
   state.liveMatches = [...manual, ...state.liveApiMatches];
   if (state.activePastedSlip) {
-    state.activePastedSlip = enrichSlipWithLive(state.activePastedSlip, state.liveMatches);
+    const prevJson = JSON.stringify((state.activePastedSlip.legs || []).map((l) => [l.status, l.liveScore, l.liveMinute]));
+    const enriched = enrichSlipWithLive(state.activePastedSlip, state.liveMatches);
+    const nextJson = JSON.stringify((enriched.legs || []).map((l) => [l.status, l.liveScore, l.liveMinute]));
+    state.activePastedSlip = enriched;
+    return prevJson !== nextJson;
   }
+  return false;
 }
 
 async function refreshLive(showMsg = false) {
   state.liveLoading = true;
-  if (state.route === "/live") render();
+  if (showMsg && state.route === "/live") render();
   const res = await fetchLiveMatches(state.liveDayOffset);
   state.liveApiMatches = res.matches || [];
   state.liveUpdatedAt = res.updatedAt || Date.now();
   state.liveOffline = Boolean(res.isOffline);
   state.liveLoading = false;
-  rebuildLiveMatches();
-  render();
+  const slipChanged = rebuildLiveMatches();
+  // Only re-render if user is viewing Live/Home, explicitly hit Refresh, or active slip live score changed
+  if (showMsg || state.route === "/live" || state.route === "/" || slipChanged) {
+    render();
+  }
   if (showMsg) {
     showToast(res.isOffline ? "Showing cached live fixtures (offline)." : `Updated ${state.liveMatches.length} matches.`);
   }
@@ -458,6 +798,11 @@ async function registerThisDevice(user) {
 
 async function logHistory(type, title, meta = "") {
   if (!state.user) return;
+  if (state.user.isLocal) {
+    state.history = [{ type, title, meta, createdAt: Date.now() }, ...(state.history || [])].slice(0, 50);
+    saveLocalUserData(state.user.uid);
+    return;
+  }
   try {
     await addDoc(collection(db, "users", state.user.uid, "history"), {
       type,
@@ -470,7 +815,7 @@ async function logHistory(type, title, meta = "") {
 
 async function pushActiveAccaToCloud() {
   saveLocalAcca();
-  if (!state.user) return;
+  if (!state.user || state.user.isLocal) return;
   localAccaUpdatedAt = Date.now();
   try {
     await setDoc(doc(db, "users", state.user.uid, "active_acca", "current"), {
@@ -682,6 +1027,32 @@ async function viewPastedSlip(forceRefresh = false) {
     return;
   }
 
+  // Instant display if SportyBet code is already cached in localStorage (key: sportybet_5AP5QE)
+  if (!forceRefresh && parsed.bookie.key === "sportybet") {
+    const cached = getCachedSportyBetSlip(parsed.code);
+    if (cached) {
+      state.pasteBookie = parsed.bookie.name;
+      state.extractedSlipCode = parsed.code;
+      state.extractedSlipBookie = parsed.bookie.short;
+      state.manualSlipCode = parsed.code;
+      state.pasteLoading = false;
+      state.pasteError = "";
+      state.pasteAutoReadFailed = false;
+      state.showManualSlipFallback = false;
+      state.activeConversions = {};
+      state.editingLegIdx = -1;
+      state.editedSlipSaved = false;
+      state.createdSlipResult = null;
+      state.createdSlipError = null;
+      state.activePastedSlip = enrichSlipWithLive(cached, state.liveMatches);
+      render();
+      requestAnimationFrame(() => {
+        document.getElementById("active-pasted-slip-card")?.scrollIntoView({ behavior: "smooth", block: "start" });
+      });
+      return;
+    }
+  }
+
   state.pasteBookie = parsed.bookie.name;
   state.extractedSlipCode = parsed.code;
   state.extractedSlipBookie = parsed.bookie.short;
@@ -727,6 +1098,10 @@ async function viewPastedSlip(forceRefresh = false) {
   state.activePastedSlip = enrichSlipWithLive(res.slip, state.liveMatches);
   logHistory("view_slip", `Viewed ${parsed.bookie.short} ${parsed.code}`, `${(res.slip.legs || []).length} legs`);
   render();
+  // Scroll smoothly ONCE when user explicitly loads a slip (never on Live refresh)
+  requestAnimationFrame(() => {
+    document.getElementById("active-pasted-slip-card")?.scrollIntoView({ behavior: "smooth", block: "start" });
+  });
 }
 
 async function convertActiveSlip(targetBookie) {
@@ -734,7 +1109,7 @@ async function convertActiveSlip(targetBookie) {
   if (!slip) return;
   if (!state.user && getGuestQuotaRemaining() <= 0) {
     showToast("Sign in for unlimited conversions.");
-    return go("/account");
+    return;
   }
   state.convertingTo = targetBookie.name;
   render();
@@ -754,6 +1129,24 @@ async function convertActiveSlip(targetBookie) {
     if (!state.user) {
       consumeGuestQuota();
       state.guestRemaining = getGuestQuotaRemaining();
+    } else if (state.user.isLocal) {
+      state.convertedCodes = [
+        {
+          userId: state.user.uid,
+          fromBookie: fromB.name,
+          toBookie: targetBookie.name,
+          sourceCode: slip.code,
+          convertedCode: res.code,
+          totalOdds: res.totalOdds,
+          createdAt: Date.now()
+        },
+        ...(state.convertedCodes || [])
+      ].slice(0, 50);
+      state.history = [
+        { type: "convert", title: `${fromB.short} ${slip.code} → ${targetBookie.short} ${res.code}`, createdAt: Date.now() },
+        ...(state.history || [])
+      ].slice(0, 50);
+      saveLocalUserData(state.user.uid);
     } else {
       try {
         await addDoc(collection(db, "users", state.user.uid, "converted_codes"), {
@@ -769,7 +1162,7 @@ async function convertActiveSlip(targetBookie) {
     }
     showToast(`Converted to ${targetBookie.short}: ${res.code}`);
   } else {
-    showToast(res.error || GENERIC_SLIP_ERROR);
+    showToast(res.failedLeg || res.error || GENERIC_SLIP_ERROR);
   }
   render();
 }
@@ -806,6 +1199,21 @@ async function runStandaloneConvert() {
     if (!state.user) {
       consumeGuestQuota();
       state.guestRemaining = getGuestQuotaRemaining();
+    } else if (state.user.isLocal) {
+      state.convertedCodes = [
+        {
+          userId: state.user.uid,
+          fromBookie: fromB.name,
+          toBookie: toB.name,
+          sourceCode: parsed.code,
+          convertedCode: res.code,
+          totalOdds: res.totalOdds,
+          createdAt: Date.now()
+        },
+        ...(state.convertedCodes || [])
+      ].slice(0, 50);
+      saveLocalUserData(state.user.uid);
+      logHistory("convert", `${fromB.short} ${parsed.code} → ${toB.short} ${res.code}`);
     } else {
       try {
         await addDoc(collection(db, "users", state.user.uid, "converted_codes"), {
@@ -1059,6 +1467,13 @@ const actions = {
       state.extractedSlipBookie = p.bookie.short;
       state.pasteAutoReadFailed = false;
       if (p.code) state.manualSlipCode = p.code;
+      // Show instantly if SportyBet code is already cached (key: sportybet_5AP5QE)
+      if (p.bookie.key === "sportybet" && p.code) {
+        const cached = getCachedSportyBetSlip(p.code);
+        if (cached) {
+          state.activePastedSlip = enrichSlipWithLive(cached, state.liveMatches);
+        }
+      }
     }
     render();
   },
@@ -1361,8 +1776,10 @@ const actions = {
       ? Number(slip.totalOdds)
       : (slip.legs || []).reduce((a, l) => a * (Number(l.odds) || 1), 1);
     const stake = Math.max(0, Math.round(Number(slip.stakeTzs) || state.stakeTzs || 2000));
+    const userId = state.user?.uid || "guest";
     const localRecord = {
       id,
+      userId,
       bookmakerKey: slip.bookmakerKey || findBookie(slip.bookmakerName).key,
       bookmakerName: slip.bookmakerName,
       code: slip.code,
@@ -1371,7 +1788,7 @@ const actions = {
       stakeTzs: stake,
       legsCount: (slip.legs || []).length,
       legs: slip.legs || [],
-      localOnly: !state.user,
+      localOnly: !state.user || Boolean(state.user.isLocal),
       savedAtMs: Date.now()
     };
     const nextLocal = [localRecord, ...state.localSavedSlips.filter((x) => x.code !== slip.code)];
@@ -1380,13 +1797,50 @@ const actions = {
     state.stakeTzs = stake;
 
     if (!state.user) {
-      showToast("Saved on this device! Sign in to sync to Leaderboard & Android.");
+      showToast("Saved on this device! Sign in to save under your username.");
       render();
       return;
     }
-    const tipsterName = state.profile?.name || state.user.displayName || state.user.email?.split("@")[0] || "Member";
+    const tipsterName = state.profile?.name || state.user.displayName || state.user.uid || "Member";
+    const slipWon = isWinningSlip(slip);
+    const slipStatus = slipWon ? "WON" : "PENDING";
+    const winPoints = Math.min(5000, Math.max(10, Math.round(totalOdds * 10)));
+    if (state.user.isLocal) {
+      state.savedSlips = [{ ...localRecord, status: slipStatus }, ...(state.savedSlips || []).filter((x) => x.code !== slip.code)].slice(0, 50);
+      state.mySlips = [
+        {
+          id,
+          userId,
+          tipsterId: userId,
+          tipsterName,
+          title: `${slip.bookmakerName} · ${slip.code}`,
+          status: slipStatus,
+          totalOdds,
+          stakeTzs: stake,
+          bookmakerCode: slip.code,
+          legsCount: (slip.legs || []).length,
+          legs: slip.legs || [],
+          createdAt: Date.now()
+        },
+        ...(state.mySlips || []).filter((x) => x.bookmakerCode !== slip.code)
+      ].slice(0, 50);
+      state.history = [
+        { type: "save_slip", title: `Saved ${slip.bookmakerName} ${slip.code}`, createdAt: Date.now() },
+        ...(state.history || [])
+      ].slice(0, 50);
+      saveLocalUserData(userId);
+      if (slipWon) {
+        const res = await submitLeaderboardWin({ username: tipsterName, points: winPoints, wins: 1 });
+        showToast(res.ok ? `WIN saved! +${winPoints} pts on Global Leaderboard.` : `WIN saved locally (+${winPoints} pts).`);
+      } else {
+        showToast(`Saved under ${tipsterName}!`);
+      }
+      render();
+      return;
+    }
     try {
       await setDoc(doc(db, "users", state.user.uid, "saved_slips", id), {
+        userId: state.user.uid,
         bookmakerKey: localRecord.bookmakerKey,
         bookmakerName: slip.bookmakerName,
         code: slip.code,
@@ -1416,6 +1870,30 @@ const actions = {
     } catch {
       showToast("Saved locally. Cloud sync failed — please retry.");
     }
+  },
+  refreshLeaderboard: fetchGlobalLeaderboard,
+  async markSlipWon(slip) {
+    if (!slip) return;
+    if (!state.user) {
+      showToast("Login first to post your win to the Global Leaderboard.");
+      return go("/account");
+    }
+    const username = state.profile?.name || state.user.displayName || state.user.username || state.user.uid;
+    const totalOdds = Number(slip.totalOdds) > 1 ? Number(slip.totalOdds) : 1;
+    const points = Math.min(5000, Math.max(10, Math.round(totalOdds * 10)));
+    state.mySlips = (state.mySlips || []).map((x) =>
+      x.id === slip.id ? { ...x, status: "WON" } : x
+    );
+    if (state.user.isLocal) {
+      saveLocalUserData(state.user.uid);
+    }
+    render();
+    const res = await submitLeaderboardWin({ username, points, wins: 1, date: new Date().toISOString() });
+    showToast(
+      res.ok
+        ? `WIN posted! ${username} earned +${points} pts globally.`
+        : `WIN saved locally (+${points} pts) — will sync when online.`
+    );
   },
   downloadPastedSlip(slip) {
     downloadSlipImage(slip, state.stakeTzs);
@@ -1458,8 +1936,31 @@ const actions = {
 
   async publishSlip({ title, home, away, league, market, pick, odds, codeSb, isSotd }) {
     if (!state.user) return go("/account");
-    const isAdmin = state.user.emailVerified && ADMIN_EMAILS.has(String(state.user.email || "").toLowerCase());
+    const isAdmin = !state.user.isLocal && state.user.emailVerified && ADMIN_EMAILS.has(String(state.user.email || "").toLowerCase());
     const tipsterName = state.profile?.name || state.user.displayName || "Tipster";
+    if (state.user.isLocal) {
+      state.mySlips = [
+        {
+          id: safeId(`local_${Date.now()}`),
+          userId: state.user.uid,
+          tipsterId: state.user.uid,
+          tipsterName,
+          title,
+          status: "PENDING",
+          totalOdds: odds,
+          legs: [{ home, away, league, market, selection: pick, odds }],
+          bookingCodes: codeSb ? { sportybet_code: codeSb } : {},
+          bookmakerCode: codeSb || "",
+          createdAt: Date.now()
+        },
+        ...(state.mySlips || [])
+      ].slice(0, 50);
+      saveLocalUserData(state.user.uid);
+      logHistory("publish", `Saved "${title}"`, `${fmtOdds(odds)}x`);
+      showToast(`Slip saved under ${tipsterName}!`);
+      go("/my-slips");
+      return;
+    }
     try {
       await addDoc(collection(db, "slips"), {
         userId: state.user.uid,
@@ -1614,7 +2115,90 @@ const actions = {
       render();
     }
   },
+  async localCreateAccount(rawUsername, password) {
+    state.authError = "";
+    state.authNotice = "";
+    const clean = String(rawUsername || "").trim();
+    const key = clean.toLowerCase();
+    const pass = String(password || "");
+    if (key.length < 2) {
+      state.authError = "Enter a username (at least 2 characters).";
+      return render();
+    }
+    if (pass.length < 4) {
+      state.authError = "Enter a password (at least 4 characters).";
+      return render();
+    }
+    const users = readLocalUsers();
+    if (users[key]) {
+      state.authError = "Username taken, choose another";
+      return render();
+    }
+    try {
+      const passwordHash = await hashPasswordSha256(pass);
+      const displayName = formatLocalDisplayName(clean);
+      users[key] = { username: displayName, passwordHash, createdAt: Date.now() };
+      saveLocalUsers(users);
+      const session = { username: key, displayName, loggedInAt: Date.now() };
+      saveLocalSession(session);
+      applyLocalSessionToState(session);
+      showToast(`Welcome, ${displayName}`);
+      render();
+    } catch {
+      state.authError = "Could not create account on this browser.";
+      render();
+    }
+  },
+  async localLogin(rawUsername, password) {
+    state.authError = "";
+    state.authNotice = "";
+    const clean = String(rawUsername || "").trim();
+    const key = clean.toLowerCase();
+    const pass = String(password || "");
+    if (!key || !pass) {
+      state.authError = "Wrong username or password";
+      return render();
+    }
+    const users = readLocalUsers();
+    const record = users[key];
+    if (!record || !record.passwordHash) {
+      state.authError = "Wrong username or password";
+      return render();
+    }
+    try {
+      const passwordHash = await hashPasswordSha256(pass);
+      if (passwordHash !== record.passwordHash) {
+        state.authError = "Wrong username or password";
+        return render();
+      }
+      const displayName = record.username || formatLocalDisplayName(clean);
+      const session = { username: key, displayName, loggedInAt: Date.now() };
+      saveLocalSession(session);
+      applyLocalSessionToState(session);
+      showToast(`Welcome, ${displayName}`);
+      render();
+    } catch {
+      state.authError = "Could not verify password on this browser.";
+      render();
+    }
+  },
   async logout() {
+    if (USE_LOCAL_AUTH) {
+      // Clear session ONLY — keep goldenodds_users account saved!
+      saveLocalSession(null);
+      state.user = null;
+      state.profile = null;
+      state.mySlips = [];
+      state.savedSlips = [];
+      state.convertedCodes = [];
+      state.history = [];
+      state.devices = [];
+      state.authError = "";
+      state.authNotice = "";
+      showToast("Logged out.");
+      render();
+      return;
+    }
     if (state.user) {
       try { await deleteDoc(doc(db, "users", state.user.uid, "devices", state.deviceId)); } catch {}
     }
@@ -1789,6 +2373,7 @@ function renderModal() {
 }
 
 function render() {
+  const prevScrollY = window.scrollY;
   const active = document.activeElement;
   const focusId = active && active.id ? active.id : null;
   const selStart = active && typeof active.selectionStart === "number" ? active.selectionStart : null;
@@ -1796,17 +2381,22 @@ function render() {
 
   const main = document.getElementById("main-content");
   if (main) {
-    clear(main);
-    if (state.route === "/") renderHome(main, state, actions);
-    else if (state.route === "/live") renderLive(main, state, actions);
-    else if (state.route === "/paste-slip") renderPasteSlip(main, state, actions);
-    else if (state.route === "/converter") renderConverter(main, state, actions);
-    else if (state.route === "/ranks") renderTipsters(main, state, actions);
-    else if (state.route === "/my-slips") renderMySlips(main, state, actions);
-    else if (state.route === "/compose") renderCompose(main, state, actions);
-    else if (state.route === "/admin/system") renderAdminSystem(main, state, actions);
-    else if (state.route === "/account") renderAccount(main, state, actions);
-    else renderHome(main, state, actions);
+    const prevHeight = main.offsetHeight;
+    if (prevHeight > 0) main.style.minHeight = `${prevHeight}px`;
+    const frag = document.createDocumentFragment();
+    if (state.route === "/") renderHome(frag, state, actions);
+    else if (state.route === "/live") renderLive(frag, state, actions);
+    else if (state.route === "/paste-slip") renderPasteSlip(frag, state, actions);
+    else if (state.route === "/converter") renderConverter(frag, state, actions);
+    else if (state.route === "/ranks") renderTipsters(frag, state, actions);
+    else if (state.route === "/my-slips") renderMySlips(frag, state, actions);
+    else if (state.route === "/compose") renderCompose(frag, state, actions);
+    else if (state.route === "/admin/system") renderAdminSystem(frag, state, actions);
+    else if (state.route === "/account") renderAccount(frag, state, actions);
+    else renderHome(frag, state, actions);
+    // Atomic replace prevents #main-content from collapsing to 0px height and resetting scrollY
+    main.replaceChildren(frag);
+    main.style.minHeight = "";
   }
 
   updateHeaderAndNav();
@@ -1823,6 +2413,9 @@ function render() {
         }
       } catch {}
     }
+  }
+  if (Math.abs(window.scrollY - prevScrollY) > 2) {
+    window.scrollTo({ top: prevScrollY, behavior: "auto" });
   }
 }
 
@@ -2007,12 +2600,21 @@ function init() {
   state.route = initial.route;
   state.slipRouteParams = initial.slipParams;
   updateSeoForRoute(initial.route, initial.slipParams);
+
+  // Restore local session synchronously before first render (zero Firebase Auth calls)
+  if (USE_LOCAL_AUTH) {
+    const savedSession = readLocalSession();
+    if (savedSession) applyLocalSessionToState(savedSession);
+  }
   render();
 
-  handleRedirectResult();
-  handleEmailLinkIfPresent();
+  if (!USE_LOCAL_AUTH) {
+    handleRedirectResult();
+    handleEmailLinkIfPresent();
+  }
 
   attachPublicListeners();
+  fetchGlobalLeaderboard();
   refreshLive(false);
   liveRefreshTimer = setInterval(() => {
     if (document.visibilityState === "visible" && navigator.onLine) refreshLive(false);
@@ -2025,38 +2627,38 @@ function init() {
     viewPastedSlip(false);
   }
 
-  onAuthStateChanged(auth, async (user) => {
-    state.user = user || null;
-    if (user) {
-      state.authError = "";
-      saveSessionBackup(user);
-      await ensureUserProfile(user);
-      await registerThisDevice(user);
-      attachUserListeners(user);
-      if (state.route === "/admin/system") refreshSystemMetrics();
-    } else {
-      clearUserListeners();
-      // Keep local backup only while redirect completion is still running; otherwise clear.
-      if (sessionStorage.getItem("go_auth_redirect_pending") !== "1") {
-        saveSessionBackup(null);
+  if (!USE_LOCAL_AUTH) {
+    onAuthStateChanged(auth, async (user) => {
+      state.user = user || null;
+      if (user) {
+        state.authError = "";
+        saveSessionBackup(user);
+        await ensureUserProfile(user);
+        await registerThisDevice(user);
+        attachUserListeners(user);
+        if (state.route === "/admin/system") refreshSystemMetrics();
+      } else {
+        clearUserListeners();
+        if (sessionStorage.getItem("go_auth_redirect_pending") !== "1") {
+          saveSessionBackup(null);
+        }
+        state.profile = null;
+        state.mySlips = [];
+        state.savedAccas = [];
+        state.savedSlips = [];
+        state.favourites = [];
+        state.followedTipsters = [];
+        state.convertedCodes = [];
+        state.history = [];
+        state.devices = [];
+        state.likedSlipIds = new Set();
       }
-      state.profile = null;
-      state.mySlips = [];
-      state.savedAccas = [];
-      state.savedSlips = [];
-      state.favourites = [];
-      state.followedTipsters = [];
-      state.convertedCodes = [];
-      state.history = [];
-      state.devices = [];
-      state.likedSlipIds = new Set();
-    }
-    render();
-  });
+      render();
+    });
+  }
 }
 
-// Check cached session metadata on load for instant status awareness while Firebase restores token.
-if (readStayLoggedIn()) {
+if (!USE_LOCAL_AUTH && readStayLoggedIn()) {
   loadSessionBackup();
 }
 

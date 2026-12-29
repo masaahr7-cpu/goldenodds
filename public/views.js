@@ -2,6 +2,7 @@
 import { ADMIN_EMAILS, BOOKIES, eatTodayLabel, findBookie, MORE_AFRICA_LEAGUES } from "./config.js";
 import { clear, copyText, el, fmtDate, fmtOdds, fmtTzs, openExternal, showToast } from "./dom.js";
 import { groupMatchesByLeague } from "./live-feed.js";
+import { CONVERT_TARGETS } from "./slip-service.js";
 
 function badgeClass(status) {
   const s = String(status || "").toUpperCase();
@@ -444,8 +445,7 @@ export function renderPasteSlip(container, state, actions) {
         enterkeyhint: "done",
         placeholder: "https://www.sportybet.com/tz/?shareCode=5YDDMK or share link / code 5YDDMK",
         value: state.pasteRaw,
-        onInput: (e) => actions.setPasteRaw(e.target.value),
-        onFocus: (e) => setTimeout(() => e.target?.scrollIntoView?.({ block: "center", behavior: "smooth" }), 200)
+        onInput: (e) => actions.setPasteRaw(e.target.value)
       }),
       state.extractedSlipCode
         ? el("div", { class: "sub-item row", style: { marginBottom: "8px" } }, [
@@ -523,6 +523,28 @@ export function renderPasteSlip(container, state, actions) {
         : null
     ])
   );
+
+  // Explicit visible loading card directly under paste box (never leave blank screen)
+  if (state.pasteLoading) {
+    container.appendChild(
+      el("div", {
+        id: "paste-loading-card",
+        class: "card card-gold",
+        style: { display: "block", textAlign: "center", padding: "18px 14px" }
+      }, [
+        el("div", {
+          class: "gold",
+          style: { fontSize: "14px", fontWeight: "800" },
+          text: "Inasoma slip yako kutoka SportyBet... (3 sec)"
+        }),
+        el("p", {
+          class: "sub",
+          style: { marginTop: "6px", fontSize: "12px" },
+          text: state.extractedSlipCode ? `Code: ${state.extractedSlipCode}` : "Please wait..."
+        })
+      ])
+    );
+  }
 
   // Manual entry form — ONLY shown when user explicitly clicks "SportyBet blocked? Add manually"
   if (state.showManualSlipFallback) {
@@ -657,7 +679,11 @@ export function renderPasteSlip(container, state, actions) {
       ? Number(slip.totalOdds)
       : (slip.legs || []).reduce((a, l) => a * (Number(l.odds) || 1), 1);
     const estReturn = Math.round((Number(state.stakeTzs) || 0) * totalOdds);
-    const card = el("div", { class: "card card-gold" });
+    const card = el("div", {
+      id: "active-pasted-slip-card",
+      class: "card card-gold",
+      style: { display: "block" }
+    });
     card.appendChild(
       el("div", { class: "row" }, [
         el("div", {}, [
@@ -851,36 +877,114 @@ export function renderPasteSlip(container, state, actions) {
       ])
     );
 
-    card.appendChild(el("div", { class: "sub", style: { marginTop: "12px", marginBottom: "6px" }, text: "Convert to Another Bookie" }));
+    const fromBookie = findBookie(slip.bookmakerKey || slip.bookmakerName);
+    const availableTargets = CONVERT_TARGETS.filter((t) => t.key !== fromBookie.key);
+    const quickTargets = availableTargets.filter((t) => ["1xbet", "melbet", "betway", "msport"].includes(t.key));
+    const selectedTargetKey = state.convertTargetKey && availableTargets.some((t) => t.key === state.convertTargetKey)
+      ? state.convertTargetKey
+      : (availableTargets[0]?.key || "1xbet");
+
+    card.appendChild(
+      el("div", { class: "sub", style: { marginTop: "12px", marginBottom: "6px", fontWeight: "700", color: "#F5C542" }, text: "Convert to:" })
+    );
     card.appendChild(
       el(
         "div",
         { class: "pill-grid" },
-        BOOKIES.filter((b) => b.key !== (slip.bookmakerKey || findBookie(slip.bookmakerName).key)).map((b) =>
+        quickTargets.map((t) =>
           el("button", {
             class: "pill",
-            text: state.convertingTo === b.name ? `Converting ${b.short}...` : `To ${b.short}`,
-            onClick: () => actions.convertActiveSlip(b)
+            disabled: Boolean(state.convertingTo),
+            text: state.convertingTo === t.name ? `Ina-convert kwenda ${t.short}...` : t.short,
+            onClick: () => actions.convertActiveSlip(t)
           })
         )
       )
     );
+    card.appendChild(
+      el("div", { class: "row", style: { marginTop: "6px", gap: "6px", alignItems: "center" } }, [
+        el(
+          "select",
+          {
+            class: "input",
+            style: { flex: 1, marginTop: 0, marginBottom: 0 },
+            value: selectedTargetKey,
+            onChange: (e) => { state.convertTargetKey = e.target.value; }
+          },
+          availableTargets.map((t) => el("option", { value: t.key, text: t.name }))
+        ),
+        el("button", {
+          class: "btn btn-gold btn-sm",
+          disabled: Boolean(state.convertingTo),
+          text: state.convertingTo ? `Ina-convert...` : "Convert",
+          onClick: () => {
+            const pick = availableTargets.find((t) => t.key === (state.convertTargetKey || selectedTargetKey)) || availableTargets[0];
+            if (pick) actions.convertActiveSlip(pick);
+          }
+        })
+      ])
+    );
+
+    if (state.convertingTo) {
+      const activeTarget = availableTargets.find((t) => t.name === state.convertingTo);
+      card.appendChild(
+        el("div", {
+          class: "sub-item gold",
+          style: { marginTop: "8px", fontSize: "12px", fontWeight: "700" },
+          text: `Ina-convert kwenda ${activeTarget?.short || state.convertingTo}...`
+        })
+      );
+    }
 
     Object.entries(state.activeConversions || {}).forEach(([bName, res]) => {
-      card.appendChild(
-        el("div", { class: "sub-item row" }, [
-          el("div", {}, [
-            el("strong", { text: `${bName}` }),
-            el("div", { class: "sub", text: res.ok ? `Code: ${res.code} · Odds ${fmtOdds(res.totalOdds)}` : res.error })
-          ]),
-          res.ok
-            ? el("div", { class: "row" }, [
-                el("button", { class: "btn btn-outline btn-sm", text: "Copy", onClick: () => copyText(res.code, `Copied ${res.code}`) }),
-                el("button", { class: "btn btn-gold btn-sm", text: "Open", onClick: () => openExternal(res.deepLink) })
-              ])
-            : null
-        ])
-      );
+      const targetMeta = CONVERT_TARGETS.find((t) => t.name === bName || t.key === res.bookmaker) || findBookie(bName);
+      const tShort = targetMeta?.short || bName;
+      if (res.ok) {
+        const newCode = res.newCode || res.code;
+        card.appendChild(
+          el("div", {
+            style: {
+              marginTop: "8px",
+              padding: "10px",
+              borderRadius: "10px",
+              background: "rgba(46, 204, 113, 0.12)",
+              border: "1.5px solid #2ECC71"
+            }
+          }, [
+            el("div", {
+              style: { color: "#FFFFFF", fontSize: "11px", fontWeight: "700" },
+              text: `Original: ${fromBookie.short} ${slip.code} | Converted: ${tShort} ${newCode}`
+            }),
+            el("div", {
+              class: "green",
+              style: { fontSize: "14px", fontWeight: "900", marginTop: "3px" },
+              text: `${tShort} Code: ${newCode} · Odds ${fmtOdds(res.totalOdds)}`
+            }),
+            el("div", { class: "row-wrap", style: { marginTop: "8px", gap: "6px" } }, [
+              el("button", { class: "btn btn-outline btn-sm", text: "Copy", onClick: () => copyText(newCode, `Copied ${newCode}`) }),
+              el("button", { class: "btn btn-gold btn-sm", text: `Open in ${tShort}`, onClick: () => openExternal(res.deepLink) })
+            ])
+          ])
+        );
+      } else {
+        card.appendChild(
+          el("div", {
+            style: {
+              marginTop: "8px",
+              padding: "10px",
+              borderRadius: "10px",
+              background: "rgba(245, 197, 66, 0.08)",
+              border: "1.5px solid #F5C542"
+            }
+          }, [
+            el("strong", { class: "gold", style: { fontSize: "12px" }, text: `Convert to ${tShort} failed` }),
+            el("div", {
+              style: { color: "#FFFFFF", fontSize: "12px", marginTop: "3px" },
+              text: res.failedLeg || res.error || `Market not available on ${tShort}`
+            })
+          ])
+        );
+      }
     });
 
     container.appendChild(card);
@@ -970,13 +1074,123 @@ export function renderConverter(container, state, actions) {
 }
 
 export function renderTipsters(container, state, actions) {
+  const lb = Array.isArray(state.leaderboard) ? state.leaderboard.slice(0, 10) : [];
+  const isGlobal = state.leaderboardSource === "global";
+
+  const lbCard = el("div", { class: "card card-gold" }, [
+    el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap" } }, [
+      el("div", {}, [
+        el("div", { class: "row-wrap", style: { alignItems: "center", gap: "8px" } }, [
+          el("h2", { class: "section-title", style: { margin: 0 }, text: "Global Leaderboard (Top 10)" }),
+          el("span", {
+            class: isGlobal ? "badge badge-won" : "badge badge-pending",
+            text: isGlobal ? "GLOBAL" : "LOCAL CACHE"
+          })
+        ]),
+        el("p", {
+          class: "sub",
+          style: { marginTop: "4px" },
+          text: isGlobal
+            ? "Shared Top 10 winners across all players, sorted by points."
+            : "Showing saved local rankings while offline or syncing."
+        })
+      ]),
+      el("button", {
+        class: "btn btn-outline btn-sm",
+        text: state.leaderboardLoading ? "Loading..." : "Refresh",
+        disabled: Boolean(state.leaderboardLoading),
+        onClick: () => actions.refreshLeaderboard && actions.refreshLeaderboard()
+      })
+    ])
+  ]);
+
+  if (lb.length === 0) {
+    lbCard.appendChild(
+      el("div", { class: "sub-item", style: { marginTop: "10px" } }, [
+        el("p", {
+          class: "sub",
+          text: state.leaderboardLoading
+            ? "Loading global rankings..."
+            : "No winners ranked yet. Save a winning slip or mark a slip WON to claim #1!"
+        })
+      ])
+    );
+  } else {
+    const headerRow = el(
+      "div",
+      {
+        class: "sub-item",
+        style: {
+          display: "grid",
+          gridTemplateColumns: "48px 1fr 78px 56px",
+          gap: "8px",
+          alignItems: "center",
+          fontSize: "11px",
+          textTransform: "uppercase",
+          letterSpacing: "0.04em",
+          opacity: "0.75",
+          marginTop: "10px",
+          paddingBottom: "6px"
+        }
+      },
+      [
+        el("span", { text: "Rank" }),
+        el("span", { text: "Username" }),
+        el("span", { style: { textAlign: "right" }, text: "Points" }),
+        el("span", { style: { textAlign: "right" }, text: "Wins" })
+      ]
+    );
+    lbCard.appendChild(headerRow);
+
+    lb.forEach((entry, idx) => {
+      const rankNum = idx + 1;
+      const isMe =
+        state.user &&
+        String(entry.username || "").toLowerCase() ===
+          String(state.profile?.name || state.user.displayName || state.user.username || "").toLowerCase();
+      lbCard.appendChild(
+        el(
+          "div",
+          {
+            class: "sub-item",
+            style: {
+              display: "grid",
+              gridTemplateColumns: "48px 1fr 78px 56px",
+              gap: "8px",
+              alignItems: "center",
+              borderColor: isMe ? "rgba(245, 197, 24, 0.55)" : undefined
+            }
+          },
+          [
+            el("strong", { class: rankNum <= 3 ? "gold" : "", text: `#${rankNum}` }),
+            el("strong", {
+              style: { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" },
+              text: `${entry.username || "Player"}${isMe ? " (You)" : ""}`
+            }),
+            el("strong", {
+              class: "gold",
+              style: { textAlign: "right", fontVariantNumeric: "tabular-nums" },
+              text: String(Math.max(0, Math.round(Number(entry.points) || 0)))
+            }),
+            el("span", {
+              class: "sub",
+              style: { textAlign: "right", fontVariantNumeric: "tabular-nums" },
+              text: String(Math.max(0, Math.round(Number(entry.wins) || 0)))
+            })
+          ]
+        )
+      );
+    });
+  }
+  container.appendChild(lbCard);
+
   container.appendChild(
-    el("div", { class: "card card-gold" }, [
+    el("div", { class: "card" }, [
       el("h2", { class: "section-title", text: "Tipsters & Ranks" }),
       el("p", { class: "sub", text: "Founding tipsters, statistical model, and Human Challengers ranked by ROI. Follows sync live with Android." }),
       !state.user
         ? el("div", { class: "row", style: { marginTop: "8px", justifyContent: "space-between", alignItems: "center", gap: "8px" } }, [
-            el("span", { class: "sub gold", text: "Login to see your full rank & follow tipsters" }),
+            el("span", { class: "sub gold", text: "Login to save winning slips & climb the leaderboard" }),
             el("button", { class: "btn btn-gold btn-sm", text: "Login", onClick: () => actions.go("/account") })
           ])
         : null
@@ -1052,7 +1266,27 @@ export function renderMySlips(container, state, actions) {
 
   // Published Slips
   const pubCard = el("div", { class: "card" }, [el("h3", { class: "card-title", text: `Published Slips (${state.mySlips.length})` })]);
-  state.mySlips.forEach((s) => pubCard.appendChild(el("div", { class: "sub-item row" }, [el("div", {}, [el("strong", { text: s.title }), el("div", { class: "sub", text: `${fmtOdds(s.totalOdds)}x` })]), el("span", { class: badgeClass(s.status), text: s.status })])));
+  state.mySlips.forEach((s) => {
+    const isPending = String(s.status || "PENDING").toUpperCase() === "PENDING";
+    pubCard.appendChild(
+      el("div", { class: "sub-item row", style: { gap: "8px", alignItems: "center" } }, [
+        el("div", {}, [
+          el("strong", { text: s.title }),
+          el("div", { class: "sub", text: `${fmtOdds(s.totalOdds)}x` })
+        ]),
+        el("div", { class: "row", style: { gap: "6px", alignItems: "center" } }, [
+          isPending && actions.markSlipWon
+            ? el("button", {
+                class: "btn btn-gold btn-sm",
+                text: "Won? +Rank",
+                onClick: () => actions.markSlipWon(s)
+              })
+            : null,
+          el("span", { class: badgeClass(s.status), text: s.status || "PENDING" })
+        ])
+      ])
+    );
+  });
   if (state.mySlips.length === 0) pubCard.appendChild(el("p", { class: "sub", text: "No published slips yet." }));
   container.appendChild(pubCard);
 
@@ -1192,25 +1426,73 @@ export function renderAdminSystem(container, state, actions) {
 
 export function renderAccount(container, state, actions) {
   if (!state.user) {
+    if (state.useLocalAuth) {
+      const authCard = el("div", { class: "card card-gold" });
+      authCard.appendChild(el("h2", { class: "section-title", text: "GOLDENODDS Account" }));
+      authCard.appendChild(el("p", { class: "sub", text: "Create a username and password to save your slips and track activity." }));
+      if (state.authError) authCard.appendChild(el("p", { class: "red", style: { fontSize: "12px", fontWeight: "700", marginTop: "8px" }, text: state.authError }));
+      if (state.authNotice) authCard.appendChild(el("p", { class: "green", style: { fontSize: "12px", fontWeight: "700", marginTop: "8px" }, text: state.authNotice }));
+
+      authCard.appendChild(
+        el("input", {
+          class: "input",
+          type: "text",
+          id: "wa-username",
+          placeholder: "Username",
+          autocomplete: "username",
+          autocapitalize: "none",
+          autocorrect: "off",
+          style: { marginTop: "12px" }
+        })
+      );
+      authCard.appendChild(
+        el("input", {
+          class: "input",
+          type: "password",
+          id: "wa-pass",
+          placeholder: "Password",
+          autocomplete: "current-password"
+        })
+      );
+      authCard.appendChild(
+        el("div", { class: "row", style: { gap: "8px", marginTop: "8px" } }, [
+          el("button", {
+            class: "btn btn-gold",
+            style: { flex: 1 },
+            text: "Create Account",
+            onClick: () =>
+              actions.localCreateAccount(
+                document.getElementById("wa-username")?.value || "",
+                document.getElementById("wa-pass")?.value || ""
+              )
+          }),
+          el("button", {
+            class: "btn btn-outline",
+            style: { flex: 1 },
+            text: "Login",
+            onClick: () =>
+              actions.localLogin(
+                document.getElementById("wa-username")?.value || "",
+                document.getElementById("wa-pass")?.value || ""
+              )
+          })
+        ])
+      );
+      authCard.appendChild(
+        el("p", {
+          class: "sub",
+          style: { fontSize: "11px", marginTop: "10px", textAlign: "center" },
+          text: "Account is saved on this phone only. If you change phone, create again."
+        })
+      );
+      container.appendChild(authCard);
+      return;
+    }
+
     const isSignup = state.authTab === "signup";
     const authCard = el("div", { class: "card card-gold" });
     authCard.appendChild(el("h2", { class: "section-title", text: "GOLDENODDS One Account" }));
     authCard.appendChild(el("p", { class: "sub", text: "Same account across Android, Web & iOS. Login with Email or Google — fast & easy." }));
-    authCard.appendChild(
-      el("div", {
-        style: {
-          marginTop: "10px",
-          padding: "8px 10px",
-          borderRadius: "8px",
-          background: "rgba(245, 197, 66, 0.08)",
-          border: "1px solid rgba(245, 197, 66, 0.35)",
-          fontSize: "11px",
-          color: "#F5C542",
-          fontWeight: "700"
-        },
-        text: "Tumia Email sasa, Phone login imeondolewa"
-      })
-    );
     authCard.appendChild(
       el("div", { class: "tabs", style: { marginTop: "12px" } }, [
         ["login", "Sign In"],
@@ -1238,7 +1520,6 @@ export function renderAccount(container, state, actions) {
     if (state.authError) authCard.appendChild(el("p", { class: "red", style: { fontSize: "12px", fontWeight: "700" }, text: state.authError }));
     if (state.authNotice) authCard.appendChild(el("p", { class: "green", style: { fontSize: "12px", fontWeight: "700" }, text: state.authNotice }));
 
-    // Option A: Email + Password (with Name for signup only)
     if (isSignup) {
       authCard.appendChild(el("input", { class: "input", type: "text", id: "wa-name", placeholder: "Your Name", autocomplete: "name" }));
     }
@@ -1276,7 +1557,6 @@ export function renderAccount(container, state, actions) {
       );
     }
 
-    // Option B: One-Click Google Login
     authCard.appendChild(el("div", { style: { borderTop: "1px solid #222", marginTop: "14px", paddingTop: "12px" } }, [
       el("button", {
         class: "btn btn-outline",
@@ -1289,16 +1569,16 @@ export function renderAccount(container, state, actions) {
     return;
   }
 
-  const displayName = state.profile?.name || state.user.displayName || (state.user.email ? state.user.email.split("@")[0] : "Member");
-  const isAdmin = state.user.emailVerified && ADMIN_EMAILS.has(String(state.user.email || "").toLowerCase());
+  const displayName = state.profile?.name || state.user.displayName || state.user.username || (state.user.email ? state.user.email.split("@")[0] : "Member");
+  const isAdmin = !state.user.isLocal && state.user.emailVerified && ADMIN_EMAILS.has(String(state.user.email || "").toLowerCase());
   container.appendChild(
     el("div", { class: "card card-gold" }, [
       el("div", { class: "row" }, [
         el("div", {}, [
           el("h2", { class: "card-title", text: `Welcome, ${displayName}` }),
-          el("div", { class: "sub", text: state.profile?.email || state.user.email || "" })
+          el("div", { class: "sub", text: state.user.isLocal ? "Account saved on this phone" : (state.profile?.email || state.user.email || "") })
         ]),
-        el("span", { class: badgeClass("SYNCED"), text: (state.profile?.role || "USER").toUpperCase() })
+        el("span", { class: badgeClass(state.user.isLocal ? "TODAY" : "SYNCED"), text: state.user.isLocal ? "LOCAL" : (state.profile?.role || "USER").toUpperCase() })
       ]),
       el("div", { class: "sub", style: { marginTop: "10px", marginBottom: "4px" }, text: "Default Bookmaker" }),
       renderBookieGrid(state.defaultBookie, actions.setDefaultBookie),
@@ -1310,7 +1590,9 @@ export function renderAccount(container, state, actions) {
     ])
   );
 
-  // Linked Devices
+  if (state.user.isLocal) return;
+
+  // Linked Devices (cloud accounts only)
   const devCard = el("div", { class: "card card-gold" }, [
     el("div", { class: "row" }, [
       el("h3", { class: "card-title gold", text: `Logged-In Devices (${state.devices.length})` }),

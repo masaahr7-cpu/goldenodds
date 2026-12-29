@@ -275,6 +275,15 @@ service cloud.firestore {
              (!('lastActiveAt' in data) || data.lastActiveAt == null || (data.lastActiveAt is timestamp && data.lastActiveAt <= request.time));
     }
 
+    function isValidLeaderboardEntry(data) {
+      return data.keys().hasAll(['username', 'points', 'wins', 'date']) &&
+             data.keys().hasOnly(['username', 'points', 'wins', 'date']) &&
+             data.username is string && data.username.size() >= 2 && data.username.size() <= 30 &&
+             data.points is int && data.points >= 0 && data.points <= 10000000 &&
+             data.wins is int && data.wins >= 0 && data.wins <= 100000 &&
+             data.date is string && data.date.size() <= 40;
+    }
+
     // --- COLLECTIONS ---
 
     // Trusted admin lookup documents (managed via Firebase Console / Admin SDK only)
@@ -375,6 +384,23 @@ service cloud.firestore {
       allow list: if true;
       allow create, update: if isAdmin() && isValidId(tipsterId) && isValidTipster(incoming());
       allow delete: if isAdmin() && isValidId(tipsterId);
+    }
+
+    // Global winning-slip leaderboard (no Auth required; strictly schema- and delta-validated)
+    match /leaderboard/{entryId} {
+      allow get: if isValidId(entryId);
+      allow list: if true;
+      allow create: if isValidId(entryId) &&
+                       isValidLeaderboardEntry(incoming()) &&
+                       incoming().points <= 5000 &&
+                       incoming().wins <= 10;
+      allow update: if isValidId(entryId) &&
+                       isValidLeaderboardEntry(incoming()) &&
+                       incoming().points >= existing().points &&
+                       incoming().wins >= existing().wins &&
+                       incoming().points - existing().points <= 5000 &&
+                       incoming().wins - existing().wins <= 10;
+      allow delete: if false;
     }
 
     // Public slips with bookingCodes map and slip_legs subcollection

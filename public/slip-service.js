@@ -315,11 +315,87 @@ export async function viewSlipViaBackend({ db, getDoc, doc, bookie, code, countr
   }
 }
 
+export const CONVERT_TARGETS = [
+  {
+    key: "1xbet",
+    name: "1xBet TZ",
+    short: "1xBet",
+    deepLink: (code) => `https://1xbet.co.tz/?code=${encodeURIComponent(code)}`
+  },
+  {
+    key: "melbet",
+    name: "Melbet",
+    short: "Melbet",
+    deepLink: (code) => `https://melbet.com/en?code=${encodeURIComponent(code)}`
+  },
+  {
+    key: "betway",
+    name: "Betway",
+    short: "Betway",
+    deepLink: (code) => `https://www.betway.co.tz/sport/soccer?bookingCode=${encodeURIComponent(code)}`
+  },
+  {
+    key: "msport",
+    name: "MSport",
+    short: "MSport",
+    deepLink: (code, country = "tz") => `https://www.msport.com/${country || "tz"}/?shareCode=${encodeURIComponent(code)}`
+  },
+  {
+    key: "bet9ja",
+    name: "Bet9ja",
+    short: "Bet9ja",
+    deepLink: (code) => `https://web.bet9ja.com/Sport/Default.aspx?bookCode=${encodeURIComponent(code)}`
+  }
+];
+
 export async function convertSlipViaBackend({ db, getDoc, doc, fromBookie, toBookie, code, country = "tz" }) {
   const cleanCode = String(code || "").toUpperCase().trim();
-  const cacheKey = safeId(`${fromBookie.key}_${cleanCode}_${toBookie.key}`);
+  const fromKey = fromBookie?.key || "sportybet";
+  const toKey = toBookie?.key || "1xbet";
+  const targetShort = toBookie?.short || toKey;
+  const cacheKey = safeId(`${fromKey}_${cleanCode}_${toKey}`);
 
-  // 1. Check shared Firestore conversion cache
+  // 1. Call same-origin Vercel serverless /api/convert (uses ManageBetCodes API with server-only MBC_API_KEY)
+  try {
+    const apiRes = await fetch("/api/convert", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        code: cleanCode,
+        from: fromKey,
+        to: toKey,
+        country
+      })
+    });
+    const apiJson = await apiRes.json().catch(() => null);
+    if (apiRes.ok && apiJson?.success && apiJson?.newCode) {
+      return {
+        ok: true,
+        fromCache: false,
+        bookmaker: apiJson.bookmaker || toKey,
+        bookmakerName: apiJson.bookmakerName || toBookie?.name || targetShort,
+        code: apiJson.newCode,
+        newCode: apiJson.newCode,
+        totalOdds: Number(apiJson.totalOdds || 1),
+        legs: Array.isArray(apiJson.legs) ? apiJson.legs : [],
+        failedLegs: [],
+        deepLink: apiJson.newLink || toBookie.deepLink(apiJson.newCode, country)
+      };
+    }
+    if (apiJson && apiJson.success === false && apiRes.status !== 404) {
+      const exactFail = apiJson.failedLeg || apiJson.reason || `Could not convert to ${targetShort}`;
+      return {
+        ok: false,
+        failedLeg: exactFail,
+        error: exactFail,
+        failedLegs: [exactFail]
+      };
+    }
+  } catch {
+    // Proxy unavailable locally — fall through to Firestore cache / Cloud Function fallback
+  }
+
+  // 2. Check shared Firestore conversion cache
   try {
     const snap = await getDoc(doc(db, "slip_conversions", cacheKey));
     if (snap.exists()) {
@@ -328,7 +404,10 @@ export async function convertSlipViaBackend({ db, getDoc, doc, fromBookie, toBoo
         return {
           ok: true,
           fromCache: true,
+          bookmaker: toKey,
+          bookmakerName: toBookie?.name || targetShort,
           code: d.convertedCode,
+          newCode: d.convertedCode,
           totalOdds: Number(d.totalOdds || 1),
           failedLegs: Array.isArray(d.failedLegs) ? d.failedLegs : [],
           deepLink: d.deepLink || toBookie.deepLink(d.convertedCode, country)
@@ -337,32 +416,39 @@ export async function convertSlipViaBackend({ db, getDoc, doc, fromBookie, toBoo
     }
   } catch {}
 
-  // 2. Call white-label backend proxy
+  // 3. Fallback Cloud Function proxy
   try {
     const res = await fetch(`${SLIP_PROXY_BASE_URL}/convertSlip`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        fromBookmaker: fromBookie.key,
-        toBookmaker: toBookie.key,
+        fromBookmaker: fromKey,
+        toBookmaker: toKey,
         code: cleanCode,
         country
       })
     });
     const json = await res.json().catch(() => null);
     if (!res.ok || !json?.ok || !json?.data?.code) {
-      return { ok: false, error: GENERIC_SLIP_ERROR, failedLegs: json?.data?.failedLegs || [] };
+      const failList = Array.isArray(json?.data?.failedLegs) ? json.data.failedLegs : [];
+      const firstFail = typeof failList[0] === "string" ? failList[0] : "";
+      const exactErr = firstFail || json?.error || `Could not convert to ${targetShort} - market or event not available`;
+      return { ok: false, failedLeg: exactErr, error: exactErr, failedLegs: failList };
     }
     return {
       ok: true,
       fromCache: Boolean(json.fromCache),
+      bookmaker: toKey,
+      bookmakerName: toBookie?.name || targetShort,
       code: json.data.code,
+      newCode: json.data.code,
       totalOdds: Number(json.data.totalOdds || 1),
       failedLegs: Array.isArray(json.data.failedLegs) ? json.data.failedLegs : [],
       deepLink: json.data.deepLink || toBookie.deepLink(json.data.code, country)
     };
   } catch {
-    return { ok: false, error: GENERIC_SLIP_ERROR, failedLegs: [] };
+    const msg = `Could not convert to ${targetShort} right now. Check connection and try again.`;
+    return { ok: false, failedLeg: msg, error: msg, failedLegs: [] };
   }
 }
 
