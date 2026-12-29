@@ -44,7 +44,6 @@ import com.example.data.model.enrichSlipWithLiveMatches
 import com.example.data.remote.FirebaseService
 import com.example.ui.auth.OneAccountAuthHelper
 import com.google.firebase.auth.FirebaseUser
-import android.app.Activity
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -157,9 +156,6 @@ class GoldenOddsViewModel(
 
     private val _historyItems = MutableStateFlow<List<SyncedHistoryItem>>(emptyList())
     val historyItems: StateFlow<List<SyncedHistoryItem>> = _historyItems.asStateFlow()
-
-    private val _phoneVerificationId = MutableStateFlow<String?>(null)
-    val phoneVerificationId: StateFlow<String?> = _phoneVerificationId.asStateFlow()
 
     private val _isSendingAuth = MutableStateFlow(false)
     val isSendingAuth: StateFlow<Boolean> = _isSendingAuth.asStateFlow()
@@ -808,7 +804,9 @@ class GoldenOddsViewModel(
                     isLoading = false,
                     isRefreshing = false,
                     activeSlip = enriched,
-                    errorMessage = null
+                    errorMessage = null,
+                    editedSlipSaved = false,
+                    createdSlipResult = null
                 )
                 if (forceRefresh) showMessage("Slip refreshed")
             } else {
@@ -840,6 +838,9 @@ class GoldenOddsViewModel(
             activeSlip = null,
             errorMessage = null,
             showManualFallback = false,
+            editedSlipSaved = false,
+            isCreatingNewCode = false,
+            createdSlipResult = null,
             conversionsByBookie = emptyMap(),
             convertingToBookie = null
         )
@@ -909,9 +910,89 @@ class GoldenOddsViewModel(
         val remaining = active.legs.filterNot { it.stableId == leg.stableId }
         val newTotal = if (remaining.isEmpty()) 1.0 else remaining.fold(1.0) { acc, l -> acc * l.odds }
         _pasteSlipLocalState.value = _pasteSlipLocalState.value.copy(
-            activeSlip = active.copy(legs = remaining, totalOdds = newTotal)
+            activeSlip = active.copy(legs = remaining, totalOdds = newTotal),
+            createdSlipResult = null
         )
         showMessage("Leg removed")
+    }
+
+    private var lastCreateCodeAtMs: Long = 0L
+
+    fun updatePastedSlipLeg(
+        oldLeg: PastedSlipLeg,
+        newMarket: String,
+        newPick: String,
+        newOdds: Double
+    ) {
+        val active = _pasteSlipLocalState.value.activeSlip ?: return
+        val safeOdds = newOdds.coerceAtLeast(1.01)
+        val updatedLegs = active.legs.map { leg ->
+            if (leg.index == oldLeg.index && leg.stableId == oldLeg.stableId) {
+                leg.copy(
+                    market = newMarket.trim().ifBlank { leg.market },
+                    pick = newPick.trim().ifBlank { leg.pick },
+                    odds = safeOdds
+                )
+            } else leg
+        }
+        val newTotal = updatedLegs.fold(1.0) { acc, l -> acc * l.odds }
+        _pasteSlipLocalState.value = _pasteSlipLocalState.value.copy(
+            activeSlip = active.copy(legs = updatedLegs, totalOdds = newTotal),
+            createdSlipResult = null
+        )
+        showMessage("Leg updated")
+    }
+
+    fun saveEditedPastedSlip() {
+        val active = _pasteSlipLocalState.value.activeSlip ?: return
+        _pasteSlipLocalState.value = _pasteSlipLocalState.value.copy(
+            editedSlipSaved = true,
+            createdSlipResult = null
+        )
+        showMessage("Edited slip saved! Tap Tengeneza Code Mpya ya SportyBet.")
+    }
+
+    fun createNewSportyBetCodeFromEdited() {
+        val active = _pasteSlipLocalState.value.activeSlip ?: return
+        if (active.legs.isEmpty()) return
+        val now = System.currentTimeMillis()
+        if (now - lastCreateCodeAtMs < 5_000L) {
+            showMessage("Tafadhali subiri...")
+            return
+        }
+        lastCreateCodeAtMs = now
+        val stake = _pasteSlipLocalState.value.stakeTzs
+        val userId = currentProfile.value?.id.orEmpty()
+        viewModelScope.launch {
+            _pasteSlipLocalState.value = _pasteSlipLocalState.value.copy(
+                isCreatingNewCode = true,
+                createdSlipResult = null
+            )
+            val res = com.example.data.remote.SlipApiService().createNewSportyBetCode(
+                originalCode = active.code,
+                legs = active.legs,
+                stakeTzs = stake,
+                country = active.country.ifBlank { "tz" },
+                userId = userId
+            )
+            _pasteSlipLocalState.value = _pasteSlipLocalState.value.copy(
+                isCreatingNewCode = false,
+                createdSlipResult = res
+            )
+            if (res.success && res.newCode.isNotBlank()) {
+                val newSlip = active.copy(
+                    cacheKey = PastedSlipData.buildCacheKey("sportybet", res.newCode),
+                    code = res.newCode,
+                    originalUrl = res.newLink,
+                    totalOdds = res.totalOdds,
+                    isSaved = true
+                )
+                repository.savePastedSlip(newSlip)
+                showMessage("Code Mpya: ${res.newCode}")
+            } else {
+                showMessage(res.reason.ifBlank { "Could not create new SportyBet code." })
+            }
+        }
     }
 
     fun updatePastedSlipStake(stakeTzs: Long) {
@@ -1285,7 +1366,6 @@ class GoldenOddsViewModel(
         viewModelScope.launch {
             _authError.value = null
             _authNotice.value = null
-            _phoneVerificationId.value = null
             repository.syncGoogleUserProfile(user)
                 .onSuccess { profile ->
                     startAccountSync(profile.id)
@@ -1295,66 +1375,53 @@ class GoldenOddsViewModel(
         }
     }
 
-    fun startPhoneOtp(activity: Activity, rawPhone: String) {
-        _authError.value = null
-        _authNotice.value = null
-        _isSendingAuth.value = true
-        OneAccountAuthHelper.startPhoneVerification(
-            activity = activity,
-            rawPhone = rawPhone,
-            onCodeSent = { verId ->
-                _isSendingAuth.value = false
-                _phoneVerificationId.value = verId
-                _authNotice.value = "Enter the 6-digit verification code sent by SMS."
-            },
-            onAutoSignedIn = { user ->
-                _isSendingAuth.value = false
-                onGoogleAuthSuccess(user)
-            },
-            onError = { msg ->
-                _isSendingAuth.value = false
-                _authError.value = msg
-            }
-        )
-    }
-
-    fun confirmPhoneOtp(code: String) {
-        val verId = _phoneVerificationId.value ?: return
+    fun signInWithEmail(rawEmail: String, password: String) {
         viewModelScope.launch {
-            _isSendingAuth.value = true
             _authError.value = null
-            OneAccountAuthHelper.confirmPhoneOtp(verId, code)
+            _authNotice.value = null
+            _isSendingAuth.value = true
+            OneAccountAuthHelper.signInWithEmail(rawEmail, password)
                 .onSuccess { user ->
                     _isSendingAuth.value = false
                     onGoogleAuthSuccess(user)
                 }
                 .onFailure { err ->
                     _isSendingAuth.value = false
-                    _authError.value = err.message ?: "Invalid code. Please try again."
+                    _authError.value = err.message ?: "Login failed. Please try again."
                 }
         }
     }
 
-    fun clearPhoneVerification() {
-        _phoneVerificationId.value = null
-        _authNotice.value = null
-        _authError.value = null
-    }
-
-    fun sendEmailSignInLink(rawEmail: String) {
+    fun registerWithEmail(rawName: String, rawEmail: String, password: String) {
         viewModelScope.launch {
-            _isSendingAuth.value = true
             _authError.value = null
             _authNotice.value = null
-            OneAccountAuthHelper.sendEmailSignInLink(rawEmail)
-                .onSuccess {
-                    repository.setPendingEmailLinkEmail(rawEmail)
+            _isSendingAuth.value = true
+            OneAccountAuthHelper.registerWithEmail(rawName, rawEmail, password)
+                .onSuccess { user ->
                     _isSendingAuth.value = false
-                    _authNotice.value = "Sign-in link sent to $rawEmail. Open it on this phone to sign in."
+                    onGoogleAuthSuccess(user)
                 }
                 .onFailure { err ->
                     _isSendingAuth.value = false
-                    _authError.value = err.message ?: "Could not send link right now."
+                    _authError.value = err.message ?: "Could not create account. Please try again."
+                }
+        }
+    }
+
+    fun sendPasswordReset(rawEmail: String) {
+        viewModelScope.launch {
+            _authError.value = null
+            _authNotice.value = null
+            _isSendingAuth.value = true
+            OneAccountAuthHelper.sendPasswordReset(rawEmail)
+                .onSuccess {
+                    _isSendingAuth.value = false
+                    _authNotice.value = "Password reset link sent to ${rawEmail.trim()}. Check your email."
+                }
+                .onFailure { err ->
+                    _isSendingAuth.value = false
+                    _authError.value = err.message ?: "Could not send reset email right now."
                 }
         }
     }

@@ -465,6 +465,16 @@ data class SlipSystemMetrics(
     val checkedAtMs: Long = 0L
 )
 
+data class CreatedSlipResult(
+    val success: Boolean,
+    val originalCode: String = "",
+    val newCode: String = "",
+    val newLink: String = "",
+    val totalOdds: Double = 1.0,
+    val failedLeg: String = "",
+    val reason: String = ""
+)
+
 data class PasteSlipUiState(
     val rawInput: String = "",
     val parsedInput: ParsedSlipInput? = null,
@@ -476,6 +486,9 @@ data class PasteSlipUiState(
     val showManualFallback: Boolean = false,
     val lastAttemptedCode: String = "",
     val stakeTzs: Long = 2000L,
+    val editedSlipSaved: Boolean = false,
+    val isCreatingNewCode: Boolean = false,
+    val createdSlipResult: CreatedSlipResult? = null,
     val convertingToBookie: String? = null,
     val conversionsByBookie: Map<String, SlipConversionResult> = emptyMap(),
     val guestViewsRemaining: Int = GUEST_DAILY_SLIP_VIEW_LIMIT,

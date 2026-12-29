@@ -62,6 +62,7 @@ function normalizeOutcomes(outcomes, totalOddsHint) {
         ? new Date(Number(o.estimateStartTime)).toISOString()
         : String(o.kickoffIso || "");
 
+      const eventId = String(o.eventId || o.gameId || "").trim();
       return {
         index: idx + 1,
         matchTitle,
@@ -73,8 +74,15 @@ function normalizeOutcomes(outcomes, totalOddsHint) {
         odds: Number(odds.toFixed(2)),
         sport,
         kickoffIso,
+        kickoff: kickoffIso,
         status: o.matchStatus === "Live" || o.status === 1 ? "LIVE" : "UPCOMING",
-        matchId: String(o.eventId || o.gameId || "")
+        matchId: eventId,
+        eventId,
+        sportybetEventId: eventId,
+        sportId: String(o.sport?.id || "sr:sport:1"),
+        marketId: String(marketObj?.id || ""),
+        specifier: String(marketObj?.specifier || ""),
+        outcomeId: String(pickObj?.id || "")
       };
     })
     .filter(Boolean);

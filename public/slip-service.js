@@ -379,6 +379,64 @@ export async function bookSelectionsViaBackend(bookie, selections, country = "tz
   return { ok: false, code: null };
 }
 
+export async function createNewSportyBetCode({ originalCode, legs, stakeTzs = 2000, country = "tz", userId = "" }) {
+  try {
+    const headers = { "Content-Type": "application/json" };
+    if (userId) headers["X-User-Id"] = String(userId);
+    const res = await fetch("/api/create-slip", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        originalCode: String(originalCode || "").toUpperCase().trim(),
+        country: String(country || "tz").toLowerCase(),
+        stake: Number(stakeTzs) || 2000,
+        userId: String(userId || ""),
+        legs: (legs || []).map((l) => ({
+          home: l.homeTeam || l.home || (l.matchTitle || "").split(" vs ")[0] || "",
+          away: l.awayTeam || l.away || (l.matchTitle || "").split(" vs ")[1] || "",
+          matchTitle: l.matchTitle || "",
+          league: l.league || "Football",
+          market: l.market || "1X2",
+          pick: l.pick || l.outcome || "1",
+          odds: Number(l.odds) || 1.0,
+          eventId: l.sportybetEventId || l.eventId || l.matchId || "",
+          sportybetEventId: l.sportybetEventId || l.eventId || l.matchId || "",
+          kickoff: l.kickoff || l.kickoffIso || "",
+          kickoffIso: l.kickoffIso || l.kickoff || ""
+        }))
+      })
+    });
+    const json = await res.json().catch(() => null);
+    if (res.status === 429) {
+      return { success: false, rateLimited: true, reason: json?.message || "Tafadhali subiri..." };
+    }
+    if (!json) {
+      return { success: false, reason: "Odds changed, game started, or market closed", failedLeg: "" };
+    }
+    if (res.ok && json.success && json.newCode) {
+      return {
+        success: true,
+        originalCode: json.originalCode || originalCode,
+        newCode: json.newCode,
+        newLink: json.newLink || `https://www.sportybet.com/?shareCode=${encodeURIComponent(json.newCode)}&c=${country || "tz"}`,
+        totalOdds: Number(json.totalOdds) || 1,
+        legs: Array.isArray(json.legs) ? json.legs : legs
+      };
+    }
+    return {
+      success: false,
+      reason: json.message || json.reason || "Odds changed, game started, or market closed",
+      failedLeg: json.failedLeg || ""
+    };
+  } catch {
+    return {
+      success: false,
+      reason: "Could not reach booking server. Please try again.",
+      failedLeg: ""
+    };
+  }
+}
+
 export function formatSlipShareText(slip, stakeTzs = 2000) {
   const odds = (slip.legs || []).reduce((a, l) => a * (Number(l.odds) || 1), 1);
   const ret = Math.round(stakeTzs * odds);

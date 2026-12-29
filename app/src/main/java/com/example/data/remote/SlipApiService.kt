@@ -274,6 +274,100 @@ class SlipApiService {
         )
     }
 
+    suspend fun createNewSportyBetCode(
+        originalCode: String,
+        legs: List<PastedSlipLeg>,
+        stakeTzs: Long,
+        country: String = "tz",
+        userId: String = ""
+    ): com.example.data.model.CreatedSlipResult = withContext(Dispatchers.IO) {
+        val cleanCountry = country.lowercase(Locale.US).ifBlank { "tz" }
+        val cleanOrig = originalCode.trim().uppercase(Locale.US)
+        val legsArr = JSONArray().apply {
+            legs.forEach { leg ->
+                put(
+                    JSONObject().apply {
+                        put("home", leg.homeTeam)
+                        put("away", leg.awayTeam)
+                        put("matchTitle", leg.matchTitle)
+                        put("league", leg.league)
+                        put("market", leg.market)
+                        put("pick", leg.pick)
+                        put("odds", leg.odds)
+                        put("eventId", leg.matchId)
+                        put("sportybetEventId", leg.matchId)
+                        put("kickoff", leg.kickoffIso)
+                        put("kickoffIso", leg.kickoffIso)
+                    }
+                )
+            }
+        }
+        val bodyJson = JSONObject().apply {
+            put("originalCode", cleanOrig)
+            put("country", cleanCountry)
+            put("stake", stakeTzs)
+            put("userId", userId)
+            put("legs", legsArr)
+        }.toString()
+
+        val endpoint = "https://www.goldenodds.co.tz/api/create-slip"
+        val reqBuilder = Request.Builder()
+            .url(endpoint)
+            .post(bodyJson.toRequestBody(jsonMedia))
+            .header("Accept", "application/json")
+        if (userId.isNotBlank()) reqBuilder.header("X-User-Id", userId)
+
+        val result = runCatching {
+            client.newCall(reqBuilder.build()).execute().use { resp ->
+                val text = resp.body?.string().orEmpty()
+                resp.code to text
+            }
+        }.getOrNull() ?: return@withContext com.example.data.model.CreatedSlipResult(
+            success = false,
+            originalCode = cleanOrig,
+            reason = "Could not reach booking server. Please try again."
+        )
+
+        val (httpCode, respText) = result
+        val json = runCatching { JSONObject(respText) }.getOrNull()
+            ?: return@withContext com.example.data.model.CreatedSlipResult(
+                success = false,
+                originalCode = cleanOrig,
+                reason = "Odds changed, game started, or market closed"
+            )
+        if (httpCode == 429) {
+            return@withContext com.example.data.model.CreatedSlipResult(
+                success = false,
+                originalCode = cleanOrig,
+                reason = json.optString("message").ifBlank { "Tafadhali subiri..." }
+            )
+        }
+        val newCode = json.optString("newCode").trim().uppercase(Locale.US)
+        if (json.optBoolean("success", false) && newCode.isNotBlank()) {
+            val total = json.optDouble("totalOdds", 0.0).takeIf { it >= 1.01 }
+                ?: legs.fold(1.0) { acc, l -> acc * l.odds }
+            val link = json.optString("newLink").ifBlank {
+                "https://www.sportybet.com/?shareCode=$newCode&c=$cleanCountry"
+            }
+            com.example.data.model.CreatedSlipResult(
+                success = true,
+                originalCode = cleanOrig,
+                newCode = newCode,
+                newLink = link,
+                totalOdds = total
+            )
+        } else {
+            com.example.data.model.CreatedSlipResult(
+                success = false,
+                originalCode = cleanOrig,
+                failedLeg = json.optString("failedLeg"),
+                reason = json.optString("message")
+                    .ifBlank { json.optString("reason") }
+                    .ifBlank { "Odds changed, game started, or market closed" }
+            )
+        }
+    }
+
     suspend fun convertSlip(
         sourceBookmaker: BookmakerInfo,
         targetBookmaker: BookmakerInfo,

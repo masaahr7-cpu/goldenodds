@@ -169,7 +169,13 @@ fun onGoogleSignInClicked(
             throw e
         } catch (e: Exception) {
             Log.e("Auth", "Google Sign-In failed", e)
-            onAuthError(e.localizedMessage ?: "Google Sign-In failed. Please try again.")
+            if (OneAccountAuthHelper.isDisabledProviderError(e)) {
+                onAuthError(
+                    "Google login haija-washwa kwenye Firebase. Mmiliki awashe Google kwenye Firebase Console > Authentication > Sign-in method."
+                )
+            } else {
+                onAuthError(e.localizedMessage ?: "Google Sign-In failed. Please try again.")
+            }
         }
     }
 }

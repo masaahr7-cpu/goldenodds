@@ -1,127 +1,83 @@
 package com.example.ui.auth
 
-import android.app.Activity
 import com.google.firebase.Firebase
-import com.google.firebase.FirebaseException
-import com.google.firebase.auth.ActionCodeSettings
+import com.google.firebase.FirebaseNetworkException
+import com.google.firebase.auth.FirebaseAuthException
 import com.google.firebase.auth.FirebaseUser
-import com.google.firebase.auth.PhoneAuthCredential
-import com.google.firebase.auth.PhoneAuthOptions
-import com.google.firebase.auth.PhoneAuthProvider
+import com.google.firebase.auth.UserProfileChangeRequest
 import com.google.firebase.auth.auth
 import kotlinx.coroutines.tasks.await
-import java.util.concurrent.TimeUnit
 
 /**
- * White-label Phone (+255) OTP and Passwordless Email Link sign-in helpers.
- * Never exposes underlying provider names in user-facing messages.
+ * Email + Password, Password Reset, and Email Link completion helpers.
  */
 object OneAccountAuthHelper {
 
-    const val EMAIL_LINK_CONTINUE_URL = "https://goldenodds.app/auth/email-link"
-
-    fun normalizeTzPhone(raw: String): String {
-        val digits = raw.replace(Regex("[^0-9+]"), "")
-        return when {
-            digits.startsWith("+255") -> digits
-            digits.startsWith("255") && digits.length >= 11 -> "+$digits"
-            digits.startsWith("0") && digits.length >= 10 -> "+255${digits.drop(1)}"
-            digits.length == 9 -> "+255$digits"
-            else -> digits
-        }
-    }
-
-    fun isValidTzPhone(phone: String): Boolean {
-        val normalized = normalizeTzPhone(phone)
-        return normalized.matches(Regex("^\\+255[67][0-9]{8}$"))
-    }
-
-    fun startPhoneVerification(
-        activity: Activity,
-        rawPhone: String,
-        onCodeSent: (verificationId: String) -> Unit,
-        onAutoSignedIn: (FirebaseUser) -> Unit,
-        onError: (String) -> Unit
-    ) {
-        val normalized = normalizeTzPhone(rawPhone)
-        if (!isValidTzPhone(normalized)) {
-            onError("Enter a valid Tanzania number, e.g. +255712345678")
-            return
-        }
-
-        val auth = Firebase.auth
-        val callbacks = object : PhoneAuthProvider.OnVerificationStateChangedCallbacks() {
-            override fun onVerificationCompleted(credential: PhoneAuthCredential) {
-                auth.signInWithCredential(credential)
-                    .addOnSuccessListener { result ->
-                        val user = result.user
-                        if (user != null) onAutoSignedIn(user)
-                        else onError("Could not complete sign-in. Please try again.")
-                    }
-                    .addOnFailureListener {
-                        onError("Verification failed. Please request a new code.")
-                    }
-            }
-
-            override fun onVerificationFailed(e: FirebaseException) {
-                onError("Unable to send code right now. Check your number or use Quick Sign-In.")
-            }
-
-            override fun onCodeSent(
-                verificationId: String,
-                token: PhoneAuthProvider.ForceResendingToken
-            ) {
-                onCodeSent(verificationId)
-            }
-        }
-
-        try {
-            val options = PhoneAuthOptions.newBuilder(auth)
-                .setPhoneNumber(normalized)
-                .setTimeout(60L, TimeUnit.SECONDS)
-                .setActivity(activity)
-                .setCallbacks(callbacks)
-                .build()
-            PhoneAuthProvider.verifyPhoneNumber(options)
-        } catch (_: Exception) {
-            onError("Phone verification is temporarily unavailable. Use Quick Sign-In.")
-        }
-    }
-
-    suspend fun confirmPhoneOtp(
-        verificationId: String,
-        code: String
+    suspend fun signInWithEmail(
+        rawEmail: String,
+        password: String
     ): Result<FirebaseUser> {
-        val cleanCode = code.trim()
-        if (cleanCode.length != 6 || !cleanCode.all { it.isDigit() }) {
-            return Result.failure(IllegalArgumentException("Enter the 6-digit code sent to your phone."))
+        val email = rawEmail.trim().lowercase()
+        if (!isValidEmail(email)) {
+            return Result.failure(IllegalArgumentException("Enter a valid email address."))
+        }
+        if (password.isEmpty()) {
+            return Result.failure(IllegalArgumentException("Enter your password."))
         }
         return try {
-            val credential = PhoneAuthProvider.getCredential(verificationId, cleanCode)
-            val result = Firebase.auth.signInWithCredential(credential).await()
+            val result = Firebase.auth.signInWithEmailAndPassword(email, password).await()
             val user = result.user
                 ?: return Result.failure(IllegalStateException("Could not complete sign-in. Please try again."))
             Result.success(user)
-        } catch (_: Exception) {
-            Result.failure(IllegalArgumentException("Invalid or expired code. Please try again."))
+        } catch (e: Exception) {
+            Result.failure(IllegalArgumentException(mapAuthError(e, isSignUp = false)))
         }
     }
 
-    suspend fun sendEmailSignInLink(rawEmail: String): Result<Unit> {
+    suspend fun registerWithEmail(
+        rawName: String,
+        rawEmail: String,
+        password: String
+    ): Result<FirebaseUser> {
+        val name = rawName.trim()
         val email = rawEmail.trim().lowercase()
-        if (!email.contains("@") || !email.contains(".") || email.length < 6) {
+        if (name.length < 2) {
+            return Result.failure(IllegalArgumentException("Enter your name (at least 2 characters)."))
+        }
+        if (!isValidEmail(email)) {
             return Result.failure(IllegalArgumentException("Enter a valid email address."))
         }
+        if (password.length < 6) {
+            return Result.failure(IllegalArgumentException("Password must be at least 6 characters."))
+        }
         return try {
-            val settings = ActionCodeSettings.newBuilder()
-                .setUrl(EMAIL_LINK_CONTINUE_URL)
-                .setHandleCodeInApp(true)
-                .setAndroidPackageName("com.aistudio.goldenodds.tzmgnk", false, null)
-                .build()
-            Firebase.auth.sendSignInLinkToEmail(email, settings).await()
+            val result = Firebase.auth.createUserWithEmailAndPassword(email, password).await()
+            val user = result.user
+                ?: return Result.failure(IllegalStateException("Could not create account. Please try again."))
+            runCatching {
+                val updates = UserProfileChangeRequest.Builder()
+                    .setDisplayName(name)
+                    .build()
+                user.updateProfile(updates).await()
+                user.reload().await()
+            }
+            // No email verification block: user is signed in immediately.
+            Result.success(Firebase.auth.currentUser ?: user)
+        } catch (e: Exception) {
+            Result.failure(IllegalArgumentException(mapAuthError(e, isSignUp = true)))
+        }
+    }
+
+    suspend fun sendPasswordReset(rawEmail: String): Result<Unit> {
+        val email = rawEmail.trim().lowercase()
+        if (!isValidEmail(email)) {
+            return Result.failure(IllegalArgumentException("Enter your email address first to reset your password."))
+        }
+        return try {
+            Firebase.auth.sendPasswordResetEmail(email).await()
             Result.success(Unit)
-        } catch (_: Exception) {
-            Result.failure(IllegalStateException("Could not send sign-in link right now. Use Quick Sign-In or try again."))
+        } catch (e: Exception) {
+            Result.failure(IllegalArgumentException(mapAuthError(e, isSignUp = false)))
         }
     }
 
@@ -136,7 +92,58 @@ object OneAccountAuthHelper {
                 ?: return Result.failure(IllegalStateException("Could not complete sign-in. Please try again."))
             Result.success(user)
         } catch (_: Exception) {
-            Result.failure(IllegalArgumentException("Sign-in link expired or invalid. Please request a new one."))
+            Result.failure(IllegalArgumentException("Sign-in link expired or invalid. Please sign in with Email or Google."))
         }
+    }
+
+    private fun isValidEmail(email: String): Boolean {
+        return email.length >= 6 && email.contains("@") && email.substringAfter("@").contains(".")
+    }
+
+    private const val EMAIL_DISABLED_MSG =
+        "Email login haija-washwa kwenye Firebase. Mmiliki awashe Email/Password kwenye Firebase Console > Authentication > Sign-in method."
+
+    internal fun isDisabledProviderError(e: Exception): Boolean {
+        if (e is FirebaseAuthException && e.errorCode.equals("ERROR_OPERATION_NOT_ALLOWED", ignoreCase = true)) {
+            return true
+        }
+        val msg = e.message.orEmpty().lowercase()
+        return msg.contains("operation-not-allowed") ||
+            msg.contains("operation is not allowed") ||
+            msg.contains("sign-in provider is disabled") ||
+            msg.contains("provider is disabled")
+    }
+
+    private fun mapAuthError(e: Exception, isSignUp: Boolean): String {
+        if (isDisabledProviderError(e)) {
+            return EMAIL_DISABLED_MSG
+        }
+        if (e is FirebaseNetworkException) {
+            return "Network error. Check your internet connection and try again."
+        }
+        if (e is FirebaseAuthException) {
+            return when (e.errorCode) {
+                "ERROR_OPERATION_NOT_ALLOWED" -> EMAIL_DISABLED_MSG
+                "ERROR_INVALID_EMAIL" -> "Enter a valid email address."
+                "ERROR_WRONG_PASSWORD", "ERROR_INVALID_CREDENTIAL" ->
+                    "Wrong email or password. Try again or tap Forgot?"
+                "ERROR_USER_NOT_FOUND" ->
+                    "No account found for that email. Tap Create Account."
+                "ERROR_EMAIL_ALREADY_IN_USE" ->
+                    "An account already exists for that email. Tap Login instead."
+                "ERROR_WEAK_PASSWORD" ->
+                    "Password is too weak. Use at least 6 characters."
+                "ERROR_TOO_MANY_REQUESTS" ->
+                    "Too many attempts. Please wait a moment and try again."
+                "ERROR_USER_DISABLED" ->
+                    "This account has been disabled."
+                else -> e.localizedMessage ?: if (isSignUp) {
+                    "Could not create account. Please try again."
+                } else {
+                    "Login failed. Check your details or use Continue with Google."
+                }
+            }
+        }
+        return e.localizedMessage ?: "Authentication failed. Please try again."
     }
 }

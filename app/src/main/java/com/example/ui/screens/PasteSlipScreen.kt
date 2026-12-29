@@ -42,6 +42,7 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ContentPaste
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.NotificationsActive
@@ -125,6 +126,9 @@ fun PasteSlipScreen(
     onClearActiveSlip: () -> Unit,
     onOpenTrendingOrSaved: (bookieName: String, code: String) -> Unit,
     onRemoveLeg: (PastedSlipLeg) -> Unit,
+    onEditLeg: (PastedSlipLeg, String, String, Double) -> Unit = { _, _, _, _ -> },
+    onSaveEditedSlip: () -> Unit = {},
+    onCreateNewCode: () -> Unit = {},
     onStakeChange: (Long) -> Unit,
     onAddLegsToAcca: (PastedSlipData) -> Unit,
     onSaveSlip: (PastedSlipData) -> Unit,
@@ -143,6 +147,7 @@ fun PasteSlipScreen(
     val activeSlip = state.activeSlip
     var stakeText by remember(state.stakeTzs) { mutableStateOf(state.stakeTzs.toString()) }
     var pasteInstructionPopup by remember { mutableStateOf<Pair<BookmakerInfo, String>?>(null) }
+    var editingLeg by remember { mutableStateOf<PastedSlipLeg?>(null) }
 
     val selectedBookieInfo = BOOKIES.firstOrNull {
         it.name.equals(state.selectedBookmakerName, ignoreCase = true) ||
@@ -698,6 +703,7 @@ fun PasteSlipScreen(
                                 leg = leg,
                                 displayNumber = activeSlip.legs.indexOf(leg) + 1,
                                 canRemove = activeSlip.legs.size > 1,
+                                onEdit = { editingLeg = leg },
                                 onRemove = { onRemoveLeg(leg) }
                             )
                         }
@@ -757,12 +763,164 @@ fun PasteSlipScreen(
                                 }
                             }
                             Button(
-                                onClick = { onSaveSlip(activeSlip) },
-                                modifier = Modifier.fillMaxWidth().height(48.dp).testTag("save_auto_slip_leaderboard_button"),
+                                onClick = onSaveEditedSlip,
+                                modifier = Modifier.fillMaxWidth().height(48.dp).testTag("save_edited_slip_button"),
                                 shape = RoundedCornerShape(10.dp),
                                 colors = ButtonDefaults.buttonColors(containerColor = GoGold, contentColor = GoBlack)
                             ) {
-                                Text("Save Slip to My Slips + Leaderboard", fontWeight = FontWeight.Black)
+                                Text("Save Edited", fontWeight = FontWeight.Black)
+                            }
+                            if (state.editedSlipSaved) {
+                                Button(
+                                    onClick = onCreateNewCode,
+                                    enabled = !state.isCreatingNewCode,
+                                    modifier = Modifier.fillMaxWidth().height(48.dp).testTag("create_new_sportybet_code_button"),
+                                    shape = RoundedCornerShape(10.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = GoGold, contentColor = GoBlack)
+                                ) {
+                                    Text(
+                                        text = if (state.isCreatingNewCode) {
+                                            "Inatengeneza code mpya ya SportyBet..."
+                                        } else {
+                                            "Tengeneza Code Mpya ya SportyBet"
+                                        },
+                                        fontWeight = FontWeight.Black
+                                    )
+                                }
+                            }
+                            OutlinedButton(
+                                onClick = { onSaveSlip(activeSlip) },
+                                modifier = Modifier.fillMaxWidth().height(48.dp).testTag("save_auto_slip_leaderboard_button"),
+                                shape = RoundedCornerShape(10.dp),
+                                border = ButtonDefaults.outlinedButtonBorder(enabled = true)
+                                    .copy(brush = SolidColor(GoGoldBorder))
+                            ) {
+                                Text("Save Slip to My Slips + Leaderboard", color = GoGold, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+
+                // Result card for newly created SportyBet code (GREEN on success, yellow with failedLeg on error)
+                state.createdSlipResult?.let { res ->
+                    item {
+                        if (res.success && res.newCode.isNotBlank()) {
+                            val waText = "GOLDENODDS Slip Mpya!\nCode Mpya: ${res.newCode}\nTotal Odds: ${"%.2f".format(res.totalOdds)}\nOpen: ${res.newLink}"
+                            Surface(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .border(1.5.dp, GoGreen, RoundedCornerShape(14.dp))
+                                    .testTag("created_new_code_success_card"),
+                                color = GoGreenBg,
+                                shape = RoundedCornerShape(14.dp)
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        text = "Code Mpya: ${res.newCode}",
+                                        color = GoGreen,
+                                        fontFamily = OutfitFamily,
+                                        fontWeight = FontWeight.Black,
+                                        fontSize = 18.sp
+                                    )
+                                    Text(
+                                        text = "Total Odds: ${"%.2f".format(res.totalOdds)} (updated)",
+                                        color = GoWhite,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 13.sp
+                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        OutlinedButton(
+                                            onClick = {
+                                                onCopyText("SportyBet Code Mpya", res.newCode)
+                                                onShowMessage("Copied ${res.newCode}")
+                                            },
+                                            modifier = Modifier.weight(1f).height(48.dp),
+                                            shape = RoundedCornerShape(10.dp),
+                                            border = ButtonDefaults.outlinedButtonBorder(enabled = true)
+                                                .copy(brush = SolidColor(GoGreenBorder))
+                                        ) {
+                                            Text("Copy Code", color = GoGreen, fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                                        }
+                                        Button(
+                                            onClick = { onOpenUrl(res.newLink, "SportyBet TZ") },
+                                            modifier = Modifier.weight(1f).height(48.dp),
+                                            shape = RoundedCornerShape(10.dp),
+                                            colors = ButtonDefaults.buttonColors(containerColor = GoGreen, contentColor = GoBlack)
+                                        ) {
+                                            Text("Open in SportyBet", fontSize = 11.sp, fontWeight = FontWeight.Black, maxLines = 1)
+                                        }
+                                    }
+                                    Button(
+                                        onClick = {
+                                            val waUrl = "https://wa.me/?text=" + android.net.Uri.encode(waText)
+                                            onOpenUrl(waUrl, "WhatsApp")
+                                        },
+                                        modifier = Modifier.fillMaxWidth().height(48.dp),
+                                        shape = RoundedCornerShape(10.dp),
+                                        colors = ButtonDefaults.buttonColors(containerColor = GoGold, contentColor = GoBlack)
+                                    ) {
+                                        Text("Share on WhatsApp", fontWeight = FontWeight.Black)
+                                    }
+                                    Text(
+                                        text = "Hii ni code mpya, sio ${res.originalCode.ifBlank { activeSlip.code }} ya zamani. Tumia hii kuweka beti.",
+                                        color = GoMuted,
+                                        fontSize = 11.sp
+                                    )
+                                }
+                            }
+                        } else {
+                            Surface(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .border(1.5.dp, GoGold, RoundedCornerShape(14.dp))
+                                    .testTag("created_new_code_error_card"),
+                                color = GoGoldTintBg,
+                                shape = RoundedCornerShape(14.dp)
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        text = res.reason.ifBlank { "Odds changed, game started, or market closed" },
+                                        color = GoGold,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 13.sp
+                                    )
+                                    if (res.failedLeg.isNotBlank()) {
+                                        Text(
+                                            text = "Failed leg: ${res.failedLeg}",
+                                            color = GoWhite,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Button(
+                                            onClick = onCreateNewCode,
+                                            modifier = Modifier.weight(0.9f).height(48.dp),
+                                            shape = RoundedCornerShape(10.dp),
+                                            colors = ButtonDefaults.buttonColors(containerColor = GoGold, contentColor = GoBlack)
+                                        ) {
+                                            Text("Try Again", fontWeight = FontWeight.Black)
+                                        }
+                                        OutlinedButton(
+                                            onClick = { onOpenUrl(activeSlip.directShareLink(), activeSlip.bookmakerName) },
+                                            modifier = Modifier.weight(1.1f).height(48.dp),
+                                            shape = RoundedCornerShape(10.dp),
+                                            border = ButtonDefaults.outlinedButtonBorder(enabled = true)
+                                                .copy(brush = SolidColor(GoGoldBorder))
+                                        ) {
+                                            Text("Open SportyBet to Rebuild Manually", color = GoGold, fontSize = 10.sp, maxLines = 2)
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -1013,7 +1171,7 @@ fun PasteSlipScreen(
                 Button(
                     onClick = {
                         pasteInstructionPopup = null
-                        onOpenUrl(targetBookie.name, targetBookie.url)
+                        onOpenUrl(targetBookie.url, targetBookie.name)
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = GoGold, contentColor = GoBlack),
                     shape = RoundedCornerShape(10.dp)
@@ -1024,6 +1182,92 @@ fun PasteSlipScreen(
             dismissButton = {
                 TextButton(onClick = { pasteInstructionPopup = null }) {
                     Text("Close", color = GoMuted)
+                }
+            }
+        )
+    }
+
+    val legToEdit = editingLeg
+    if (legToEdit != null) {
+        var marketDraft by remember(legToEdit.stableId, legToEdit.index) { mutableStateOf(legToEdit.market) }
+        var pickDraft by remember(legToEdit.stableId, legToEdit.index) { mutableStateOf(legToEdit.pick) }
+        var oddsDraft by remember(legToEdit.stableId, legToEdit.index) { mutableStateOf("%.2f".format(legToEdit.odds)) }
+        AlertDialog(
+            onDismissRequest = { editingLeg = null },
+            containerColor = GoCard,
+            title = {
+                Text(
+                    text = "Edit Leg · ${legToEdit.matchTitle}",
+                    color = GoGold,
+                    fontFamily = OutfitFamily,
+                    fontWeight = FontWeight.Black,
+                    fontSize = 15.sp
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        listOf("1X2", "Double Chance", "Over/Under", "Both Teams To Score").forEach { m ->
+                            val active = marketDraft.equals(m, ignoreCase = true)
+                            Box(
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(if (active) GoGold else GoCardInner)
+                                    .clickable { marketDraft = m }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                            ) {
+                                Text(m, color = if (active) GoBlack else GoWhite, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                    OutlinedTextField(
+                        value = marketDraft,
+                        onValueChange = { marketDraft = it },
+                        label = { Text("Market") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = pickDraft,
+                        onValueChange = { pickDraft = it },
+                        label = { Text("Pick (e.g. Home, Away, X2, Over 1.5)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = oddsDraft,
+                        onValueChange = { oddsDraft = it },
+                        label = { Text("Odds") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val parsedOdds = oddsDraft.trim().toDoubleOrNull() ?: legToEdit.odds
+                        if (parsedOdds < 1.01) {
+                            onShowMessage("Enter valid odds (e.g. 2.40)")
+                        } else {
+                            onEditLeg(legToEdit, marketDraft, pickDraft, parsedOdds)
+                            editingLeg = null
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = GoGold, contentColor = GoBlack),
+                    shape = RoundedCornerShape(10.dp)
+                ) {
+                    Text("Save Leg", fontWeight = FontWeight.Black)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { editingLeg = null }) {
+                    Text("Cancel", color = GoMuted)
                 }
             }
         )
@@ -1346,6 +1590,7 @@ private fun SlipLegCard(
     leg: PastedSlipLeg,
     displayNumber: Int,
     canRemove: Boolean,
+    onEdit: () -> Unit = {},
     onRemove: () -> Unit
 ) {
     val borderColor = when (leg.status) {
@@ -1447,14 +1692,24 @@ private fun SlipLegCard(
                 }
             }
 
-            if (canRemove) {
-                IconButton(onClick = onRemove) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                IconButton(onClick = onEdit, modifier = Modifier.testTag("edit_leg_button_${displayNumber}")) {
                     Icon(
-                        imageVector = Icons.Filled.Close,
-                        contentDescription = "Remove leg",
-                        tint = GoMuted,
+                        imageVector = Icons.Filled.Edit,
+                        contentDescription = "Edit leg",
+                        tint = GoGold,
                         modifier = Modifier.size(16.dp)
                     )
+                }
+                if (canRemove) {
+                    IconButton(onClick = onRemove) {
+                        Icon(
+                            imageVector = Icons.Filled.Close,
+                            contentDescription = "Remove leg",
+                            tint = GoMuted,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
                 }
             }
         }

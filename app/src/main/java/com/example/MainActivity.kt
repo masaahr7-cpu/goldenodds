@@ -143,7 +143,6 @@ private fun GoldenOddsRoot(
     val adminSystemMetrics by vm.adminSystemMetrics.collectAsStateWithLifecycle()
     val isLoadingSystemMetrics by vm.isLoadingSystemMetrics.collectAsStateWithLifecycle()
     val authNotice by vm.authNotice.collectAsStateWithLifecycle()
-    val phoneVerificationId by vm.phoneVerificationId.collectAsStateWithLifecycle()
     val isSendingAuth by vm.isSendingAuth.collectAsStateWithLifecycle()
     val deviceSessions by vm.deviceSessions.collectAsStateWithLifecycle()
     val currentDeviceId by vm.currentDeviceId.collectAsStateWithLifecycle()
@@ -369,6 +368,9 @@ private fun GoldenOddsRoot(
                         onClearActiveSlip = vm::clearActivePastedSlip,
                         onOpenTrendingOrSaved = vm::openSavedOrTrendingSlip,
                         onRemoveLeg = vm::removePastedSlipLeg,
+                        onEditLeg = vm::updatePastedSlipLeg,
+                        onSaveEditedSlip = vm::saveEditedPastedSlip,
+                        onCreateNewCode = vm::createNewSportyBetCodeFromEdited,
                         onStakeChange = vm::updatePastedSlipStake,
                         onAddLegsToAcca = vm::addPastedSlipLegsToAcca,
                         onSaveSlip = vm::saveActivePastedSlip,
@@ -424,14 +426,12 @@ private fun GoldenOddsRoot(
                             defaultBookmaker = defaultBookmaker,
                             authError = authError,
                             authNotice = authNotice,
-                            phoneVerificationId = phoneVerificationId,
                             isSendingAuth = isSendingAuth,
                             onGoogleAuthSuccess = vm::onGoogleAuthSuccess,
                             onGoogleAuthError = vm::setAuthError,
-                            onSendPhoneOtp = vm::startPhoneOtp,
-                            onConfirmPhoneOtp = vm::confirmPhoneOtp,
-                            onClearPhoneVerification = vm::clearPhoneVerification,
-                            onSendEmailLink = vm::sendEmailSignInLink,
+                            onEmailSignIn = vm::signInWithEmail,
+                            onEmailRegister = vm::registerWithEmail,
+                            onSendPasswordReset = vm::sendPasswordReset,
                             onLogoutDevice = vm::logoutDevice,
                             onLogoutAllOtherDevices = vm::logoutAllOtherDevices,
                             onOpenSavedSlip = { bookieName, code ->

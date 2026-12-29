@@ -1,8 +1,5 @@
 package com.example.ui.screens
 
-import android.app.Activity
-import android.content.Context
-import android.content.ContextWrapper
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -27,12 +24,16 @@ import androidx.compose.material.icons.filled.PhoneIphone
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -47,10 +48,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.model.DeviceSession
@@ -77,43 +79,32 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-private fun Context.findActivity(): Activity? {
-    var ctx: Context? = this
-    while (ctx is ContextWrapper) {
-        if (ctx is Activity) return ctx
-        ctx = ctx.baseContext
-    }
-    return null
-}
-
 private fun formatShortTime(tsMs: Long): String {
     if (tsMs <= 0L) return "Just now"
     return SimpleDateFormat("dd MMM, HH:mm", Locale.US).format(Date(tsMs))
 }
 
 /**
- * White-label One Account sign-in card:
- * Tabs: Phone (+255 OTP) | Email Link | Quick Sign-In (Google).
+ * One Account sign-in card (matches Web):
+ * Email + Password (with Name on signup & Forgot? reset) + Continue with Google.
  */
 @Composable
 fun OneAccountSignInCard(
     authError: String?,
     authNotice: String?,
-    phoneVerificationId: String?,
     isSendingAuth: Boolean,
     onGoogleAuthSuccess: (FirebaseUser) -> Unit,
     onGoogleAuthError: (String?) -> Unit,
-    onSendPhoneOtp: (Activity, String) -> Unit,
-    onConfirmPhoneOtp: (String) -> Unit,
-    onClearPhoneVerification: () -> Unit,
-    onSendEmailLink: (String) -> Unit
+    onEmailSignIn: (String, String) -> Unit,
+    onEmailRegister: (String, String, String) -> Unit,
+    onSendPasswordReset: (String) -> Unit
 ) {
-    val context = LocalContext.current
-    var selectedTab by remember { mutableStateOf("Quick") }
+    var isSignUp by remember { mutableStateOf(false) }
     var ageConfirmed by remember { mutableStateOf(true) }
-    var phoneInput by remember { mutableStateOf("+255") }
-    var otpInput by remember { mutableStateOf("") }
+    var nameInput by remember { mutableStateOf("") }
     var emailInput by remember { mutableStateOf("") }
+    var passwordInput by remember { mutableStateOf("") }
+    var passwordVisible by remember { mutableStateOf(false) }
 
     Surface(
         modifier = Modifier
@@ -140,40 +131,13 @@ fun OneAccountSignInCard(
                 color = GoMuted,
                 fontSize = 12.sp
             )
-            Spacer(modifier = Modifier.height(12.dp))
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(GoCardInner)
-                    .padding(4.dp),
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                listOf("Quick" to "Quick", "Phone" to "Phone +255", "Email" to "Email").forEach { (key, label) ->
-                    val active = selectedTab == key
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(48.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(if (active) GoGold else GoCardInner)
-                            .clickable {
-                                selectedTab = key
-                                onGoogleAuthError(null)
-                            }
-                            .testTag("auth_tab_${key.lowercase()}"),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = label,
-                            color = if (active) GoBlack else GoWhite,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 12.sp
-                        )
-                    }
-                }
-            }
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = "Tumia Email sasa au Google kuingia haraka.",
+                color = GoGold,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold
+            )
 
             Spacer(modifier = Modifier.height(10.dp))
 
@@ -201,132 +165,160 @@ fun OneAccountSignInCard(
                 Text(authNotice, color = GoGreen, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
             }
 
+            Spacer(modifier = Modifier.height(10.dp))
+
+            if (isSignUp) {
+                OutlinedTextField(
+                    value = nameInput,
+                    onValueChange = { nameInput = it },
+                    label = { Text("Name") },
+                    placeholder = { Text("Your name") },
+                    singleLine = true,
+                    colors = fieldColors(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("name_auth_input")
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+            }
+
+            OutlinedTextField(
+                value = emailInput,
+                onValueChange = { emailInput = it },
+                label = { Text("Email") },
+                placeholder = { Text("you@example.com") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                colors = fieldColors(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("email_auth_input")
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+
+            OutlinedTextField(
+                value = passwordInput,
+                onValueChange = { passwordInput = it },
+                label = { Text("Password") },
+                placeholder = { Text(if (isSignUp) "At least 6 characters" else "Enter password") },
+                singleLine = true,
+                visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                trailingIcon = {
+                    IconButton(onClick = { passwordVisible = !passwordVisible }) {
+                        Icon(
+                            imageVector = if (passwordVisible) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                            contentDescription = if (passwordVisible) "Hide password" else "Show password",
+                            tint = GoMuted
+                        )
+                    }
+                },
+                colors = fieldColors(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("password_auth_input")
+            )
+
             Spacer(modifier = Modifier.height(12.dp))
 
-            when (selectedTab) {
-                "Phone" -> {
-                    if (phoneVerificationId == null) {
-                        OutlinedTextField(
-                            value = phoneInput,
-                            onValueChange = { phoneInput = it },
-                            label = { Text("Tanzania Phone (+255...)") },
-                            placeholder = { Text("+255712345678") },
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
-                            colors = fieldColors(),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("phone_auth_input")
-                        )
-                        Spacer(modifier = Modifier.height(10.dp))
-                        Button(
-                            onClick = {
-                                val act = context.findActivity()
-                                if (act != null) onSendPhoneOtp(act, phoneInput)
-                                else onGoogleAuthError("Please reopen the app and try again.")
-                            },
-                            enabled = ageConfirmed && !isSendingAuth,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(48.dp)
-                                .testTag("send_otp_button"),
-                            shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = GoGold, contentColor = GoBlack)
-                        ) {
-                            if (isSendingAuth) {
-                                CircularProgressIndicator(color = GoBlack, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
-                            } else {
-                                Text("Send 6-Digit Code", fontWeight = FontWeight.ExtraBold)
-                            }
-                        }
-                    } else {
-                        OutlinedTextField(
-                            value = otpInput,
-                            onValueChange = { if (it.length <= 6) otpInput = it.filter(Char::isDigit) },
-                            label = { Text("6-Digit Verification Code") },
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            colors = fieldColors(),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("otp_code_input")
-                        )
-                        Spacer(modifier = Modifier.height(10.dp))
-                        Button(
-                            onClick = { onConfirmPhoneOtp(otpInput) },
-                            enabled = ageConfirmed && !isSendingAuth && otpInput.length == 6,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(48.dp)
-                                .testTag("confirm_otp_button"),
-                            shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = GoGold, contentColor = GoBlack)
-                        ) {
-                            if (isSendingAuth) {
-                                CircularProgressIndicator(color = GoBlack, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
-                            } else {
-                                Text("Verify & Sign In", fontWeight = FontWeight.ExtraBold)
-                            }
-                        }
-                        TextButton(
-                            onClick = {
-                                otpInput = ""
-                                onClearPhoneVerification()
-                            },
-                            modifier = Modifier.align(Alignment.CenterHorizontally)
-                        ) {
-                            Text("Change phone number", color = GoMuted, fontSize = 12.sp)
-                        }
-                    }
-                }
-
-                "Email" -> {
-                    OutlinedTextField(
-                        value = emailInput,
-                        onValueChange = { emailInput = it },
-                        label = { Text("Email Address") },
-                        placeholder = { Text("you@example.com") },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
-                        colors = fieldColors(),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("email_auth_input")
-                    )
-                    Spacer(modifier = Modifier.height(10.dp))
-                    Button(
-                        onClick = { onSendEmailLink(emailInput) },
-                        enabled = ageConfirmed && !isSendingAuth && emailInput.contains("@"),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp)
-                            .testTag("send_email_link_button"),
-                        shape = RoundedCornerShape(12.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = GoGold, contentColor = GoBlack)
-                    ) {
-                        if (isSendingAuth) {
-                            CircularProgressIndicator(color = GoBlack, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Button(
+                    onClick = {
+                        onGoogleAuthError(null)
+                        if (isSignUp) {
+                            onEmailRegister(nameInput, emailInput, passwordInput)
                         } else {
-                            Text("Send Sign-In Link", fontWeight = FontWeight.ExtraBold)
+                            onEmailSignIn(emailInput, passwordInput)
                         }
+                    },
+                    enabled = ageConfirmed && !isSendingAuth,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag(if (isSignUp) "create_account_submit_button" else "login_button"),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = GoGold, contentColor = GoBlack)
+                ) {
+                    if (isSendingAuth) {
+                        CircularProgressIndicator(color = GoBlack, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
+                    } else {
+                        Text(
+                            text = if (isSignUp) "Create Account" else "Login",
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 13.sp
+                        )
                     }
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Text(
-                        text = "Passwordless sign-in: open the link from your email to connect this phone with your Web & iOS account.",
-                        color = GoMuted,
-                        fontSize = 11.sp
-                    )
                 }
 
-                else -> {
-                    GoogleSignInButton(
-                        text = "Continue with Google",
-                        enabled = ageConfirmed,
-                        onAuthSuccess = onGoogleAuthSuccess,
-                        onAuthError = onGoogleAuthError
+                OutlinedButton(
+                    onClick = {
+                        onGoogleAuthError(null)
+                        isSignUp = !isSignUp
+                    },
+                    enabled = !isSendingAuth,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag("toggle_signup_button"),
+                    shape = RoundedCornerShape(12.dp),
+                    border = ButtonDefaults.outlinedButtonBorder(enabled = true).copy(brush = SolidColor(GoBorderCode)),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = GoWhite, containerColor = GoCardInner)
+                ) {
+                    Text(
+                        text = if (isSignUp) "Back to Login" else "Create Account",
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.sp
                     )
                 }
             }
+
+            if (!isSignUp) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End
+                ) {
+                    TextButton(
+                        onClick = {
+                            onGoogleAuthError(null)
+                            onSendPasswordReset(emailInput)
+                        },
+                        enabled = !isSendingAuth,
+                        modifier = Modifier.testTag("forgot_password_button")
+                    ) {
+                        Text("Forgot?", color = GoGold, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    }
+                }
+            } else {
+                Spacer(modifier = Modifier.height(10.dp))
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                HorizontalDivider(modifier = Modifier.weight(1f), color = GoBorder)
+                Text(
+                    text = "OR",
+                    color = GoMuted,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 10.dp)
+                )
+                HorizontalDivider(modifier = Modifier.weight(1f), color = GoBorder)
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            GoogleSignInButton(
+                text = "Continue with Google",
+                enabled = ageConfirmed && !isSendingAuth,
+                onAuthSuccess = onGoogleAuthSuccess,
+                onAuthError = onGoogleAuthError
+            )
         }
     }
 }

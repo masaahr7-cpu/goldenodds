@@ -58,7 +58,6 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import android.app.Activity
 import com.example.data.local.ProfileEntity
 import com.example.data.model.BOOKIES
 import com.example.data.model.DeviceSession
@@ -104,14 +103,12 @@ fun AccountScreen(
     defaultBookmaker: String,
     authError: String?,
     authNotice: String?,
-    phoneVerificationId: String?,
     isSendingAuth: Boolean,
     onGoogleAuthSuccess: (FirebaseUser) -> Unit,
     onGoogleAuthError: (String?) -> Unit,
-    onSendPhoneOtp: (Activity, String) -> Unit,
-    onConfirmPhoneOtp: (String) -> Unit,
-    onClearPhoneVerification: () -> Unit,
-    onSendEmailLink: (String) -> Unit,
+    onEmailSignIn: (String, String) -> Unit,
+    onEmailRegister: (String, String, String) -> Unit,
+    onSendPasswordReset: (String) -> Unit,
     onLogoutDevice: (String) -> Unit,
     onLogoutAllOtherDevices: () -> Unit,
     onOpenSavedSlip: (String, String) -> Unit,
@@ -180,12 +177,12 @@ fun AccountScreen(
                             Spacer(modifier = Modifier.width(14.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = currentProfile.name,
+                                    text = "Welcome, ${currentProfile.name}",
                                     style = MaterialTheme.typography.titleLarge,
                                     color = GoWhite
                                 )
                                 Text(
-                                    text = currentProfile.email.ifBlank { currentProfile.phone },
+                                    text = currentProfile.email,
                                     color = GoMuted,
                                     fontSize = 13.sp
                                 )
@@ -382,14 +379,12 @@ fun AccountScreen(
                 OneAccountSignInCard(
                     authError = authError,
                     authNotice = authNotice,
-                    phoneVerificationId = phoneVerificationId,
                     isSendingAuth = isSendingAuth,
                     onGoogleAuthSuccess = onGoogleAuthSuccess,
                     onGoogleAuthError = onGoogleAuthError,
-                    onSendPhoneOtp = onSendPhoneOtp,
-                    onConfirmPhoneOtp = onConfirmPhoneOtp,
-                    onClearPhoneVerification = onClearPhoneVerification,
-                    onSendEmailLink = onSendEmailLink
+                    onEmailSignIn = onEmailSignIn,
+                    onEmailRegister = onEmailRegister,
+                    onSendPasswordReset = onSendPasswordReset
                 )
                 Spacer(modifier = Modifier.height(12.dp))
                 AccountMenuCard(

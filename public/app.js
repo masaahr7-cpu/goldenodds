@@ -9,15 +9,14 @@ import {
   GoogleAuthProvider,
   isSignInWithEmailLink,
   onAuthStateChanged,
-  RecaptchaVerifier,
   sendPasswordResetEmail,
   sendSignInLinkToEmail,
   setPersistence,
   signInWithEmailAndPassword,
   signInWithEmailLink,
-  signInWithPhoneNumber,
   signInWithRedirect,
-  signOut
+  signOut,
+  updateProfile
 } from "https://www.gstatic.com/firebasejs/10.12.5/firebase-auth.js";
 import {
   addDoc,
@@ -54,6 +53,7 @@ import {
   bookSelectionsViaBackend,
   consumeGuestQuota,
   convertSlipViaBackend,
+  createNewSportyBetCode,
   downloadSlipImage,
   enrichSlipWithLive,
   formatSlipShareText,
@@ -161,12 +161,21 @@ function formatAuthError(err, mode = "login") {
   if (code === "auth/unauthorized-domain") {
     return `Domain (${window.location.hostname}) is not authorized in Firebase Console > Authentication > Authorized Domains.`;
   }
-  if (code === "auth/operation-not-allowed") {
-    return "This sign-in method is not enabled in Firebase Console.";
+  const rawMsg = String(err?.message || "").toLowerCase();
+  const isDisabledProvider =
+    code === "auth/operation-not-allowed" ||
+    rawMsg.includes("operation-not-allowed") ||
+    rawMsg.includes("operation is not allowed") ||
+    rawMsg.includes("sign-in provider is disabled") ||
+    rawMsg.includes("provider is disabled");
+  if (isDisabledProvider) {
+    if (mode === "google") {
+      return "Google login haija-washwa kwenye Firebase. Mmiliki awashe Google kwenye Firebase Console > Authentication > Sign-in method.";
+    }
+    return "Email login haija-washwa kwenye Firebase. Mmiliki awashe Email/Password kwenye Firebase Console > Authentication > Sign-in method.";
   }
   if (mode === "register") return "Could not create account. Check your email, password, and internet connection.";
   if (mode === "reset") return "Could not send reset email. Check the address and try again.";
-  if (mode === "phone") return "Could not send verification code. Check number (+255...) and try again.";
   if (mode === "google") return "Google sign-in failed - please use Email login or allow popups for goldenodds.co.tz";
   return "Could not sign in. Check your details and internet connection.";
 }
@@ -273,6 +282,12 @@ const state = {
   manualSlipLegs: "",
   localSavedSlips: loadLocalManualSlips(),
   activePastedSlip: null,
+  editingLegIdx: -1,
+  editedSlipSaved: false,
+  creatingNewCode: false,
+  createdSlipResult: null,
+  createdSlipError: null,
+  lastCreateCodeAt: 0,
   activeConversions: {},
   convertingTo: "",
   guestRemaining: getGuestQuotaRemaining(),
@@ -281,13 +296,12 @@ const state = {
   convToBookie: "1xBet TZ",
   convLoading: false,
   convResult: null,
-  authTab: "email",
+  authTab: "login",
   ageOk: false,
   stayLoggedIn: readStayLoggedIn(),
   authError: "",
   authNotice: "",
   googleLoading: false,
-  phonePending: false,
   systemMetrics: null,
   modal: null,
   deferredPrompt: null,
@@ -295,8 +309,6 @@ const state = {
 };
 
 let userUnsubs = [];
-let phoneConfirmation = null;
-let recaptchaVerifier = null;
 let ownDeviceSeen = false;
 let localAccaUpdatedAt = 0;
 let stakeSyncTimer = null;
@@ -312,7 +324,7 @@ const ROUTE_META = {
   "/tipsters": ["Tipsters & Ranks — GOLDENODDS", "Ranked football tipsters, statistical picks, and Challengers ordered by verified ROI."],
   "/my-slips": ["My Slips — GOLDENODDS", "Your published slips, saved accas, saved pasted slips, favourites, followed tipsters, and history synced with Android."],
   "/compose": ["Compose Slip — GOLDENODDS", "Publish a new football slip live to both Android and Web feeds."],
-  "/account": ["One Account — GOLDENODDS", "Sign in with email or phone +255 to sync your profile, slips, My Acca, and devices across Android, Web, and iOS."],
+  "/account": ["One Account — GOLDENODDS", "Sign in with Email or Google to sync your profile, slips, My Acca, and devices across Android, Web, and iOS."],
   "/admin/system": ["System Status — GOLDENODDS", "Service status and daily usage metrics."]
 };
 
@@ -708,6 +720,10 @@ async function viewPastedSlip(forceRefresh = false) {
 
   state.pasteAutoReadFailed = false;
   state.showManualSlipFallback = false;
+  state.editingLegIdx = -1;
+  state.editedSlipSaved = false;
+  state.createdSlipResult = null;
+  state.createdSlipError = null;
   state.activePastedSlip = enrichSlipWithLive(res.slip, state.liveMatches);
   logHistory("view_slip", `Viewed ${parsed.bookie.short} ${parsed.code}`, `${(res.slip.legs || []).length} legs`);
   render();
@@ -1172,12 +1188,151 @@ const actions = {
   viewPastedSlip,
   clearActivePastedSlip() {
     state.activePastedSlip = null;
+    state.editingLegIdx = -1;
+    state.editedSlipSaved = false;
+    state.creatingNewCode = false;
+    state.createdSlipResult = null;
+    state.createdSlipError = null;
     state.activeConversions = {};
     render();
   },
   removePastedLeg(idx) {
-    if (!state.activePastedSlip) return;
+    if (!state.activePastedSlip || !Array.isArray(state.activePastedSlip.legs)) return;
+    if (state.activePastedSlip.legs.length <= 1) {
+      return showToast("Keep at least 1 leg.");
+    }
     state.activePastedSlip.legs.splice(idx, 1);
+    state.activePastedSlip.totalOdds = state.activePastedSlip.legs.reduce(
+      (acc, l) => acc * (Number(l.odds) >= 1.01 ? Number(l.odds) : 1),
+      1
+    );
+    state.editingLegIdx = -1;
+    state.createdSlipResult = null;
+    state.createdSlipError = null;
+    render();
+  },
+  toggleEditPastedLeg(idx) {
+    state.editingLegIdx = state.editingLegIdx === idx ? -1 : idx;
+    render();
+  },
+  updatePastedLegField(idx, field, val) {
+    const leg = state.activePastedSlip?.legs?.[idx];
+    if (!leg) return;
+    if (field === "odds") {
+      const n = Number(val);
+      if (Number.isFinite(n) && n >= 1.01) leg.odds = Number(n.toFixed(2));
+    } else {
+      leg[field] = String(val || "").trim();
+    }
+    state.activePastedSlip.totalOdds = state.activePastedSlip.legs.reduce(
+      (acc, l) => acc * (Number(l.odds) >= 1.01 ? Number(l.odds) : 1),
+      1
+    );
+    state.createdSlipResult = null;
+    state.createdSlipError = null;
+    if (field === "market") render();
+  },
+  saveEditedSlip(slip) {
+    if (!slip) return;
+    const totalOdds = (slip.legs || []).reduce(
+      (acc, l) => acc * (Number(l.odds) >= 1.01 ? Number(l.odds) : 1),
+      1
+    );
+    state.activePastedSlip = { ...slip, totalOdds: Number(totalOdds.toFixed(2)) };
+    state.editingLegIdx = -1;
+    state.editedSlipSaved = true;
+    state.createdSlipError = null;
+    try {
+      const list = JSON.parse(localStorage.getItem("go_edited_slips") || "[]");
+      const entry = {
+        originalCode: slip.code,
+        editedCode: "",
+        legs: slip.legs || [],
+        totalOdds: Number(totalOdds.toFixed(2)),
+        user: state.user?.uid || "guest",
+        date: new Date().toISOString()
+      };
+      localStorage.setItem("go_edited_slips", JSON.stringify([entry, ...list].slice(0, 30)));
+    } catch {}
+    showToast("Edited slip saved! Tap Tengeneza Code Mpya ya SportyBet.");
+    render();
+  },
+  async createNewCodeFromEditedSlip() {
+    const slip = state.activePastedSlip;
+    if (!slip || !(slip.legs || []).length) return;
+    const now = Date.now();
+    if (now - (state.lastCreateCodeAt || 0) < 5000) {
+      return showToast("Tafadhali subiri...");
+    }
+    state.lastCreateCodeAt = now;
+    state.creatingNewCode = true;
+    state.createdSlipResult = null;
+    state.createdSlipError = null;
+    render();
+
+    const res = await createNewSportyBetCode({
+      originalCode: slip.code,
+      legs: slip.legs,
+      stakeTzs: state.stakeTzs || 2000,
+      country: slip.country || "tz",
+      userId: state.user?.uid || ""
+    });
+
+    state.creatingNewCode = false;
+    if (!res.success) {
+      if (res.rateLimited) {
+        showToast("Tafadhali subiri...");
+      }
+      state.createdSlipError = {
+        reason: res.reason || "Odds changed, game started, or market closed",
+        failedLeg: res.failedLeg || ""
+      };
+      render();
+      return;
+    }
+
+    state.createdSlipResult = res;
+    const editedRecord = {
+      originalCode: slip.code,
+      editedCode: res.newCode,
+      newLink: res.newLink,
+      legs: res.legs || slip.legs,
+      totalOdds: res.totalOdds,
+      stakeTzs: state.stakeTzs || 2000,
+      user: state.user?.uid || "guest",
+      date: new Date().toISOString()
+    };
+    try {
+      const list = JSON.parse(localStorage.getItem("go_edited_slips") || "[]");
+      localStorage.setItem("go_edited_slips", JSON.stringify([editedRecord, ...list].slice(0, 40)));
+    } catch {}
+    logHistory(
+      "create_edited_code",
+      `New SportyBet Code ${res.newCode} (from ${slip.code})`,
+      `${(res.legs || slip.legs).length} legs · ${Number(res.totalOdds).toFixed(2)}x`
+    );
+    if (state.user) {
+      const tipsterName = state.profile?.name || state.user.displayName || state.user.email?.split("@")[0] || "Member";
+      try {
+        await addDoc(collection(db, "slips"), {
+          userId: state.user.uid,
+          tipsterId: state.user.uid,
+          tipsterName,
+          title: `SportyBet Edited · ${res.newCode} (from ${slip.code})`,
+          status: "PENDING",
+          totalOdds: Number(res.totalOdds) || 1,
+          stakeTzs: state.stakeTzs || 2000,
+          isSlipOfDay: false,
+          source: "edited",
+          originalCode: slip.code,
+          editedCode: res.newCode,
+          bookmakerCode: res.newCode,
+          legsCount: (res.legs || slip.legs).length,
+          createdAt: serverTimestamp()
+        });
+      } catch {}
+    }
+    showToast(`Code Mpya: ${res.newCode}`);
     render();
   },
   addPastedLegsToAcca(slip) {
@@ -1361,10 +1516,11 @@ const actions = {
       render();
     }
   },
-  async emailRegister(email, pass) {
+  async emailRegister(email, pass, rawName = "") {
     state.authError = "";
     state.authNotice = "";
     const cleanEmail = String(email || "").trim();
+    const cleanName = String(rawName || "").trim();
     if (!state.ageOk) {
       state.authError = "Please confirm you are 18 years or older.";
       return render();
@@ -1380,14 +1536,24 @@ const actions = {
     try {
       await applyAuthPersistence(state.stayLoggedIn);
       const cred = await createUserWithEmailAndPassword(auth, cleanEmail, pass);
+      if (cleanName) {
+        try {
+          await updateProfile(cred.user, { displayName: cleanName });
+        } catch {}
+        try {
+          await setDoc(doc(db, "users", cred.user.uid), { name: cleanName, updatedAt: serverTimestamp() }, { merge: true });
+        } catch {}
+      }
       saveSessionBackup(cred.user);
-      showToast("Account created & synced!");
+      showToast("Account created & logged in!");
     } catch (e) {
       state.authError = formatAuthError(e, "register");
       render();
     }
   },
   async emailReset(email) {
+    state.authError = "";
+    state.authNotice = "";
     if (!email?.trim()) {
       state.authError = "Enter your email address first.";
       return render();
@@ -1399,44 +1565,6 @@ const actions = {
       state.authError = formatAuthError(e, "reset");
     }
     render();
-  },
-  async sendPhoneOtp(rawPhone) {
-    state.authError = "";
-    state.authNotice = "";
-    if (!state.ageOk) {
-      state.authError = "Please confirm you are 18 years or older.";
-      return render();
-    }
-    const phone = rawPhone.replace(/\s+/g, "");
-    if (!/^\+255\d{9}$/.test(phone)) {
-      state.authError = "Use valid Tanzania number e.g. +255712345678";
-      return render();
-    }
-    try {
-      await applyAuthPersistence(state.stayLoggedIn);
-      if (!recaptchaVerifier) {
-        recaptchaVerifier = new RecaptchaVerifier(auth, "recaptcha-container", { size: "invisible" });
-      }
-      phoneConfirmation = await signInWithPhoneNumber(auth, phone, recaptchaVerifier);
-      state.phonePending = true;
-      state.authNotice = `6-digit code sent to ${phone}.`;
-    } catch (e) {
-      state.authError = formatAuthError(e, "phone");
-    }
-    render();
-  },
-  async confirmPhoneOtp(code) {
-    if (!phoneConfirmation) return;
-    try {
-      await applyAuthPersistence(state.stayLoggedIn);
-      const cred = await phoneConfirmation.confirm(String(code || "").trim());
-      saveSessionBackup(cred.user);
-      state.phonePending = false;
-      showToast("Phone verified & synced!");
-    } catch (e) {
-      state.authError = formatAuthError(e, "phone");
-      render();
-    }
   },
   async sendEmailLink(email) {
     if (!email?.trim()) {
@@ -1852,8 +1980,16 @@ async function handleRedirectResult() {
     state.googleLoading = false;
     state.authNotice = "";
     if (err?.code !== "auth/redirect-cancelled-by-user") {
-      state.authError =
-        err?.code === "auth/unauthorized-domain"
+      const msg = String(err?.message || "").toLowerCase();
+      const isDisabled =
+        err?.code === "auth/operation-not-allowed" ||
+        msg.includes("operation-not-allowed") ||
+        msg.includes("operation is not allowed") ||
+        msg.includes("sign-in provider is disabled") ||
+        msg.includes("provider is disabled");
+      state.authError = isDisabled
+        ? "Google login haija-washwa kwenye Firebase. Mmiliki awashe Google kwenye Firebase Console > Authentication > Sign-in method."
+        : err?.code === "auth/unauthorized-domain"
           ? "Google sign-in failed - domain not authorized in Firebase Console. Please use Email login or add goldenodds.co.tz."
           : "Google sign-in failed - please use Email login or allow popups for goldenodds.co.tz";
     }
