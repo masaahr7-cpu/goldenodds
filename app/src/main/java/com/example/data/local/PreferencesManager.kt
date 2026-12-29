@@ -41,7 +41,11 @@ class PreferencesManager(private val context: Context) {
         val SAVED_PASTED_SLIPS_JSON = stringPreferencesKey("saved_pasted_slips_json")
         val FOLLOWED_PASTED_SLIPS = stringSetPreferencesKey("followed_pasted_slips")
 
-        // One Account multi-device session & passwordless email link
+        // Local-only username + password auth (no Firebase Auth needed)
+        val LOCAL_USERS_JSON = stringPreferencesKey("goldenodds_users")
+        val LOCAL_SESSION_JSON = stringPreferencesKey("goldenodds_session")
+
+        // Device identity
         val DEVICE_ID = stringPreferencesKey("one_account_device_id")
         val PENDING_EMAIL_LINK_EMAIL = stringPreferencesKey("pending_email_link_email")
     }
@@ -95,6 +99,34 @@ class PreferencesManager(private val context: Context) {
         context.dataStore.edit { prefs ->
             if (userId.isNullOrBlank()) prefs.remove(Keys.CURRENT_USER_ID)
             else prefs[Keys.CURRENT_USER_ID] = userId
+        }
+    }
+
+    suspend fun getLocalUsersJson(): String =
+        context.dataStore.data.first()[Keys.LOCAL_USERS_JSON].orEmpty()
+
+    suspend fun saveLocalUsersJson(json: String) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.LOCAL_USERS_JSON] = json
+        }
+    }
+
+    suspend fun saveLocalSession(usernameKey: String, displayName: String) {
+        val obj = JSONObject().apply {
+            put("username", usernameKey)
+            put("displayName", displayName)
+            put("loggedInAt", System.currentTimeMillis())
+        }
+        context.dataStore.edit { prefs ->
+            prefs[Keys.LOCAL_SESSION_JSON] = obj.toString()
+            prefs[Keys.CURRENT_USER_ID] = usernameKey
+        }
+    }
+
+    suspend fun clearLocalSession() {
+        context.dataStore.edit { prefs ->
+            prefs.remove(Keys.LOCAL_SESSION_JSON)
+            prefs.remove(Keys.CURRENT_USER_ID)
         }
     }
 

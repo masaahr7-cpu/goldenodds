@@ -67,7 +67,6 @@ import com.example.data.model.SyncedConvertedCode
 import com.example.data.model.SyncedFavourite
 import com.example.data.model.SyncedHistoryItem
 import com.example.data.model.UserRole
-import com.example.ui.auth.signOutFromFirebase
 import com.example.ui.components.BadgeTag
 import com.example.ui.components.CrownCircle
 import com.example.ui.components.FilterPillButton
@@ -87,7 +86,6 @@ import com.example.ui.theme.GoMuted
 import com.example.ui.theme.GoRed
 import com.example.ui.theme.GoWhite
 import com.example.ui.theme.OutfitFamily
-import com.google.firebase.auth.FirebaseUser
 
 @Composable
 fun AccountScreen(
@@ -104,11 +102,8 @@ fun AccountScreen(
     authError: String?,
     authNotice: String?,
     isSendingAuth: Boolean,
-    onGoogleAuthSuccess: (FirebaseUser) -> Unit,
-    onGoogleAuthError: (String?) -> Unit,
-    onEmailSignIn: (String, String) -> Unit,
-    onEmailRegister: (String, String, String) -> Unit,
-    onSendPasswordReset: (String) -> Unit,
+    onLocalCreateAccount: (String, String) -> Unit,
+    onLocalLogin: (String, String) -> Unit,
     onLogoutDevice: (String) -> Unit,
     onLogoutAllOtherDevices: () -> Unit,
     onOpenSavedSlip: (String, String) -> Unit,
@@ -182,14 +177,14 @@ fun AccountScreen(
                                     color = GoWhite
                                 )
                                 Text(
-                                    text = currentProfile.email,
+                                    text = "Account is saved on this phone only.",
                                     color = GoMuted,
                                     fontSize = 13.sp
                                 )
                                 Spacer(modifier = Modifier.height(4.dp))
                                 BadgeTag(
-                                    text = role.label.uppercase(),
-                                    textColor = if (role == UserRole.ADMIN || role == UserRole.FOUNDER) GoGold else GoGreen
+                                    text = "LOCAL",
+                                    textColor = GoGold
                                 )
                             }
                         }
@@ -214,9 +209,7 @@ fun AccountScreen(
                                 Text("Edit Profile", fontWeight = FontWeight.Bold)
                             }
                             Button(
-                                onClick = {
-                                    signOutFromFirebase(context, scope, onLogout)
-                                },
+                                onClick = { onLogout() },
                                 modifier = Modifier
                                     .weight(1f)
                                     .height(48.dp),
@@ -358,33 +351,12 @@ fun AccountScreen(
             }
         } else {
             item {
-                CrownCircle(size = 48.dp, cornerRadius = 12.dp)
-                Spacer(modifier = Modifier.height(10.dp))
-                Text(
-                    text = "GOLDENODDS",
-                    fontFamily = OutfitFamily,
-                    fontWeight = FontWeight.Black,
-                    fontSize = 32.sp,
-                    color = GoWhite
-                )
-                Text(
-                    text = "Read the Game. Beat the Odds. Browse slips and paste codes as a guest — or sign in once to sync your profile, My Acca, saved slips, favourites, followed tipsters, converted codes, and history across Android, Web & iOS.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = GoMuted
-                )
-                Spacer(modifier = Modifier.height(16.dp))
-            }
-
-            item {
-                OneAccountSignInCard(
+                LocalUsernameSignInCard(
                     authError = authError,
                     authNotice = authNotice,
                     isSendingAuth = isSendingAuth,
-                    onGoogleAuthSuccess = onGoogleAuthSuccess,
-                    onGoogleAuthError = onGoogleAuthError,
-                    onEmailSignIn = onEmailSignIn,
-                    onEmailRegister = onEmailRegister,
-                    onSendPasswordReset = onSendPasswordReset
+                    onCreateAccount = onLocalCreateAccount,
+                    onLogin = onLocalLogin
                 )
                 Spacer(modifier = Modifier.height(12.dp))
                 AccountMenuCard(
@@ -488,7 +460,7 @@ fun AccountScreen(
                 Button(
                     onClick = {
                         showDeleteDialog = false
-                        signOutFromFirebase(context, scope, onDeleteAccount)
+                        onDeleteAccount()
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = GoRed, contentColor = GoWhite)
                 ) { Text("Delete Permanently", fontWeight = FontWeight.Bold) }

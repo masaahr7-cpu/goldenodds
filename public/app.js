@@ -1,23 +1,5 @@
-// GOLDENODDS Web & iOS PWA — shared One Account backend with Android app.
+// GOLDENODDS Web & iOS PWA — local-only Account auth + global leaderboard & live feeds.
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.5/firebase-app.js";
-import {
-  browserLocalPersistence,
-  browserSessionPersistence,
-  createUserWithEmailAndPassword,
-  getAuth,
-  getRedirectResult,
-  GoogleAuthProvider,
-  isSignInWithEmailLink,
-  onAuthStateChanged,
-  sendPasswordResetEmail,
-  sendSignInLinkToEmail,
-  setPersistence,
-  signInWithEmailAndPassword,
-  signInWithEmailLink,
-  signInWithRedirect,
-  signOut,
-  updateProfile
-} from "https://www.gstatic.com/firebasejs/10.12.5/firebase-auth.js";
 import {
   addDoc,
   collection,
@@ -84,9 +66,6 @@ const LEADERBOARD_LOCAL_KEY = "goldenodds_leaderboard";
 const LEADERBOARD_REST_URL = `https://firestore.googleapis.com/v1/projects/${FIREBASE_CONFIG.projectId}/databases/${DATABASE_ID}/documents/leaderboard`;
 
 const fbApp = initializeApp(FIREBASE_CONFIG);
-const auth = USE_LOCAL_AUTH ? null : getAuth(fbApp);
-const STAY_LOGGED_KEY = "go_stay_logged_in";
-const SESSION_BACKUP_KEY = "go_auth_session";
 const LOCAL_SLIPS_KEY = "go_manual_slips";
 
 function safeLeaderboardDocId(username) {
@@ -400,38 +379,6 @@ function applyLocalSessionToState(session) {
   state.authNotice = "";
 }
 
-function readStayLoggedIn() {
-  return localStorage.getItem(STAY_LOGGED_KEY) !== "0";
-}
-
-function saveSessionBackup(user) {
-  try {
-    if (!user) {
-      localStorage.removeItem(SESSION_BACKUP_KEY);
-      return;
-    }
-    localStorage.setItem(
-      SESSION_BACKUP_KEY,
-      JSON.stringify({
-        uid: user.uid,
-        email: user.email || "",
-        displayName: user.displayName || "",
-        phoneNumber: user.phoneNumber || "",
-        savedAt: Date.now()
-      })
-    );
-  } catch {}
-}
-
-function loadSessionBackup() {
-  try {
-    const raw = JSON.parse(localStorage.getItem(SESSION_BACKUP_KEY) || "null");
-    return raw && raw.uid ? raw : null;
-  } catch {
-    return null;
-  }
-}
-
 function loadLocalManualSlips() {
   try {
     const raw = JSON.parse(localStorage.getItem(LOCAL_SLIPS_KEY) || "[]");
@@ -447,61 +394,6 @@ function saveLocalManualSlips(list) {
   } catch {}
 }
 
-function applyAuthPersistence(stay = readStayLoggedIn()) {
-  if (USE_LOCAL_AUTH || !auth) return Promise.resolve();
-  const mode = stay ? browserLocalPersistence : browserSessionPersistence;
-  return setPersistence(auth, mode).catch(() => {});
-}
-
-function formatAuthError(err, mode = "login") {
-  const code = err?.code || "";
-  if (code === "auth/invalid-credential" || code === "auth/wrong-password") {
-    return "Wrong email or password. Please double-check and try again.";
-  }
-  if (code === "auth/user-not-found") {
-    return "No account found for this email. Tap Register to create one.";
-  }
-  if (code === "auth/invalid-email") {
-    return "Invalid email address format.";
-  }
-  if (code === "auth/email-already-in-use") {
-    return "Account already exists for this email. Tap Sign In instead.";
-  }
-  if (code === "auth/weak-password") {
-    return "Password is too weak. Use at least 6 characters.";
-  }
-  if (code === "auth/network-request-failed") {
-    return "Network error. Check your internet connection and try again.";
-  }
-  if (code === "auth/too-many-requests") {
-    return "Too many attempts. Wait a minute and try again.";
-  }
-  if (code === "auth/user-disabled") {
-    return "This account has been disabled. Contact support.";
-  }
-  if (code === "auth/unauthorized-domain") {
-    return `Domain (${window.location.hostname}) is not authorized in Firebase Console > Authentication > Authorized Domains.`;
-  }
-  const rawMsg = String(err?.message || "").toLowerCase();
-  const isDisabledProvider =
-    code === "auth/operation-not-allowed" ||
-    rawMsg.includes("operation-not-allowed") ||
-    rawMsg.includes("operation is not allowed") ||
-    rawMsg.includes("sign-in provider is disabled") ||
-    rawMsg.includes("provider is disabled");
-  if (isDisabledProvider) {
-    if (mode === "google") {
-      return "Google login haija-washwa kwenye Firebase. Mmiliki awashe Google kwenye Firebase Console > Authentication > Sign-in method.";
-    }
-    return "Email login haija-washwa kwenye Firebase. Mmiliki awashe Email/Password kwenye Firebase Console > Authentication > Sign-in method.";
-  }
-  if (mode === "register") return "Could not create account. Check your email, password, and internet connection.";
-  if (mode === "reset") return "Could not send reset email. Check the address and try again.";
-  if (mode === "google") return "Google sign-in failed - please use Email login or allow popups for goldenodds.co.tz";
-  return "Could not sign in. Check your details and internet connection.";
-}
-
-const authPersistenceReady = USE_LOCAL_AUTH ? Promise.resolve() : applyAuthPersistence(readStayLoggedIn());
 const db = initializeFirestore(fbApp, {}, DATABASE_ID);
 
 // ---------- Device Identity ----------
@@ -621,13 +513,9 @@ const state = {
   convToBookie: "1xBet TZ",
   convLoading: false,
   convResult: null,
-  authTab: "login",
   useLocalAuth: USE_LOCAL_AUTH,
-  ageOk: false,
-  stayLoggedIn: readStayLoggedIn(),
   authError: "",
   authNotice: "",
-  googleLoading: false,
   systemMetrics: null,
   modal: null,
   deferredPrompt: null,
@@ -867,7 +755,6 @@ function attachUserListeners(user) {
       if (hasSelf) ownDeviceSeen = true;
       else if (ownDeviceSeen && state.user) {
         showToast("This device was logged out from another device.");
-        signOut(auth).catch(() => {});
         return;
       }
       render();
@@ -1983,138 +1870,7 @@ const actions = {
     }
   },
 
-  // Auth Actions
-  setAuthTab(tab) {
-    state.authTab = tab;
-    state.authError = "";
-    state.authNotice = "";
-    render();
-  },
-  setAgeOk(v) {
-    state.ageOk = v;
-    state.authError = "";
-  },
-  setStayLoggedIn(v) {
-    state.stayLoggedIn = Boolean(v);
-    localStorage.setItem(STAY_LOGGED_KEY, state.stayLoggedIn ? "1" : "0");
-    applyAuthPersistence(state.stayLoggedIn);
-  },
-  async emailLogin(email, pass) {
-    state.authError = "";
-    state.authNotice = "";
-    const cleanEmail = String(email || "").trim();
-    if (!cleanEmail || !pass) {
-      state.authError = "Enter both your email address and password.";
-      return render();
-    }
-    try {
-      await applyAuthPersistence(state.stayLoggedIn);
-      const cred = await signInWithEmailAndPassword(auth, cleanEmail, pass);
-      saveSessionBackup(cred.user);
-      showToast("Signed in — syncing your One Account!");
-    } catch (e) {
-      state.authError = formatAuthError(e, "login");
-      render();
-    }
-  },
-  async emailRegister(email, pass, rawName = "") {
-    state.authError = "";
-    state.authNotice = "";
-    const cleanEmail = String(email || "").trim();
-    const cleanName = String(rawName || "").trim();
-    if (!state.ageOk) {
-      state.authError = "Please confirm you are 18 years or older.";
-      return render();
-    }
-    if (!cleanEmail) {
-      state.authError = "Enter your email address.";
-      return render();
-    }
-    if ((pass || "").length < 6) {
-      state.authError = "Password must be at least 6 characters.";
-      return render();
-    }
-    try {
-      await applyAuthPersistence(state.stayLoggedIn);
-      const cred = await createUserWithEmailAndPassword(auth, cleanEmail, pass);
-      if (cleanName) {
-        try {
-          await updateProfile(cred.user, { displayName: cleanName });
-        } catch {}
-        try {
-          await setDoc(doc(db, "users", cred.user.uid), { name: cleanName, updatedAt: serverTimestamp() }, { merge: true });
-        } catch {}
-      }
-      saveSessionBackup(cred.user);
-      showToast("Account created & logged in!");
-    } catch (e) {
-      state.authError = formatAuthError(e, "register");
-      render();
-    }
-  },
-  async emailReset(email) {
-    state.authError = "";
-    state.authNotice = "";
-    if (!email?.trim()) {
-      state.authError = "Enter your email address first.";
-      return render();
-    }
-    try {
-      await sendPasswordResetEmail(auth, email.trim());
-      state.authNotice = "Password reset link sent to your email.";
-    } catch (e) {
-      state.authError = formatAuthError(e, "reset");
-    }
-    render();
-  },
-  async sendEmailLink(email) {
-    if (!email?.trim()) {
-      state.authError = "Enter your email address.";
-      return render();
-    }
-    if (!state.ageOk) {
-      state.authError = "Please confirm you are 18 years or older.";
-      return render();
-    }
-    try {
-      await applyAuthPersistence(state.stayLoggedIn);
-      await sendSignInLinkToEmail(auth, email.trim(), {
-        url: `${location.origin}/account`,
-        handleCodeInApp: true
-      });
-      localStorage.setItem("go_email_for_link", email.trim());
-      state.authNotice = "Sign-in link sent! Open it on this device.";
-    } catch (e) {
-      state.authError = formatAuthError(e, "login");
-    }
-    render();
-  },
-  async googleLogin() {
-    if (state.googleLoading) return;
-    state.authError = "";
-    state.authNotice = "";
-    if (!state.ageOk) {
-      state.authError = "Please confirm you are 18 years or older.";
-      return render();
-    }
-    state.googleLoading = true;
-    state.authNotice = "Redirecting to Google...";
-    render();
-    try {
-      await authPersistenceReady;
-      await applyAuthPersistence(state.stayLoggedIn);
-      sessionStorage.setItem("go_auth_redirect_pending", "1");
-      const provider = new GoogleAuthProvider();
-      provider.setCustomParameters({ prompt: "select_account" });
-      await signInWithRedirect(auth, provider);
-    } catch (err) {
-      sessionStorage.removeItem("go_auth_redirect_pending");
-      state.googleLoading = false;
-      state.authNotice = "";
-      state.authError = formatAuthError(err, "google");
-      render();
-    }
-  },
+  // Local-only Auth Actions (goldenodds_users / goldenodds_session)
   async localCreateAccount(rawUsername, password) {
     state.authError = "";
     state.authNotice = "";
@@ -2131,7 +1887,7 @@ const actions = {
     }
     const users = readLocalUsers();
     if (users[key]) {
-      state.authError = "Username taken, choose another";
+      state.authError = "Username taken";
       return render();
     }
     try {
@@ -2183,28 +1939,19 @@ const actions = {
     }
   },
   async logout() {
-    if (USE_LOCAL_AUTH) {
-      // Clear session ONLY — keep goldenodds_users account saved!
-      saveLocalSession(null);
-      state.user = null;
-      state.profile = null;
-      state.mySlips = [];
-      state.savedSlips = [];
-      state.convertedCodes = [];
-      state.history = [];
-      state.devices = [];
-      state.authError = "";
-      state.authNotice = "";
-      showToast("Logged out.");
-      render();
-      return;
-    }
-    if (state.user) {
-      try { await deleteDoc(doc(db, "users", state.user.uid, "devices", state.deviceId)); } catch {}
-    }
-    saveSessionBackup(null);
-    await signOut(auth);
-    showToast("Signed out of this device.");
+    // Clear session ONLY — keep goldenodds_users account saved!
+    saveLocalSession(null);
+    state.user = null;
+    state.profile = null;
+    state.mySlips = [];
+    state.savedSlips = [];
+    state.convertedCodes = [];
+    state.history = [];
+    state.devices = [];
+    state.authError = "";
+    state.authNotice = "";
+    showToast("Logged out.");
+    render();
   },
   async revokeDevice(id) {
     if (!state.user) return;
@@ -2525,71 +2272,6 @@ function wireShellEvents() {
 }
 
 // ---------- Boot ----------
-async function handleEmailLinkIfPresent() {
-  if (isSignInWithEmailLink(auth, location.href)) {
-    const email = localStorage.getItem("go_email_for_link") || "";
-    if (email) {
-      try {
-        await signInWithEmailLink(auth, email, location.href);
-        localStorage.removeItem("go_email_for_link");
-        showToast("Signed in via email link!");
-        history.replaceState({}, "", "/account");
-      } catch {
-        showToast("Email sign-in link expired or invalid.");
-      }
-    }
-  }
-}
-
-async function handleRedirectResult() {
-  const wasPending = sessionStorage.getItem("go_auth_redirect_pending") === "1";
-  if (wasPending) {
-    state.googleLoading = true;
-    state.authNotice = "Completing Google sign-in...";
-    render();
-  }
-  try {
-    await authPersistenceReady;
-    const result = await getRedirectResult(auth);
-    sessionStorage.removeItem("go_auth_redirect_pending");
-    state.googleLoading = false;
-    if (result?.user) {
-      state.authError = "";
-      state.authNotice = "";
-      state.user = result.user;
-      showToast("Signed in & synced!");
-      if (state.route !== "/account") {
-        state.route = "/account";
-        history.replaceState({}, "", "/account");
-        updateSeoForRoute("/account", null);
-      }
-      render();
-    } else if (wasPending) {
-      state.authNotice = "";
-      render();
-    }
-  } catch (err) {
-    sessionStorage.removeItem("go_auth_redirect_pending");
-    state.googleLoading = false;
-    state.authNotice = "";
-    if (err?.code !== "auth/redirect-cancelled-by-user") {
-      const msg = String(err?.message || "").toLowerCase();
-      const isDisabled =
-        err?.code === "auth/operation-not-allowed" ||
-        msg.includes("operation-not-allowed") ||
-        msg.includes("operation is not allowed") ||
-        msg.includes("sign-in provider is disabled") ||
-        msg.includes("provider is disabled");
-      state.authError = isDisabled
-        ? "Google login haija-washwa kwenye Firebase. Mmiliki awashe Google kwenye Firebase Console > Authentication > Sign-in method."
-        : err?.code === "auth/unauthorized-domain"
-          ? "Google sign-in failed - domain not authorized in Firebase Console. Please use Email login or add goldenodds.co.tz."
-          : "Google sign-in failed - please use Email login or allow popups for goldenodds.co.tz";
-    }
-    render();
-  }
-}
-
 function init() {
   wireShellEvents();
   setupInstallPrompt();
@@ -2602,16 +2284,9 @@ function init() {
   updateSeoForRoute(initial.route, initial.slipParams);
 
   // Restore local session synchronously before first render (zero Firebase Auth calls)
-  if (USE_LOCAL_AUTH) {
-    const savedSession = readLocalSession();
-    if (savedSession) applyLocalSessionToState(savedSession);
-  }
+  const savedSession = readLocalSession();
+  if (savedSession) applyLocalSessionToState(savedSession);
   render();
-
-  if (!USE_LOCAL_AUTH) {
-    handleRedirectResult();
-    handleEmailLinkIfPresent();
-  }
 
   attachPublicListeners();
   fetchGlobalLeaderboard();
@@ -2626,40 +2301,6 @@ function init() {
     state.pasteRaw = initial.slipParams.code;
     viewPastedSlip(false);
   }
-
-  if (!USE_LOCAL_AUTH) {
-    onAuthStateChanged(auth, async (user) => {
-      state.user = user || null;
-      if (user) {
-        state.authError = "";
-        saveSessionBackup(user);
-        await ensureUserProfile(user);
-        await registerThisDevice(user);
-        attachUserListeners(user);
-        if (state.route === "/admin/system") refreshSystemMetrics();
-      } else {
-        clearUserListeners();
-        if (sessionStorage.getItem("go_auth_redirect_pending") !== "1") {
-          saveSessionBackup(null);
-        }
-        state.profile = null;
-        state.mySlips = [];
-        state.savedAccas = [];
-        state.savedSlips = [];
-        state.favourites = [];
-        state.followedTipsters = [];
-        state.convertedCodes = [];
-        state.history = [];
-        state.devices = [];
-        state.likedSlipIds = new Set();
-      }
-      render();
-    });
-  }
-}
-
-if (!USE_LOCAL_AUTH && readStayLoggedIn()) {
-  loadSessionBackup();
 }
 
 init();

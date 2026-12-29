@@ -4,7 +4,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -23,15 +22,11 @@ import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.PhoneIphone
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.SwapHoriz
-import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Checkbox
-import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
@@ -53,6 +48,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.model.DeviceSession
@@ -60,7 +56,6 @@ import com.example.data.model.PastedSlipData
 import com.example.data.model.SyncedConvertedCode
 import com.example.data.model.SyncedFavourite
 import com.example.data.model.SyncedHistoryItem
-import com.example.ui.auth.GoogleSignInButton
 import com.example.ui.components.BadgeTag
 import com.example.ui.theme.GoBlack
 import com.example.ui.theme.GoBorder
@@ -74,7 +69,6 @@ import com.example.ui.theme.GoMuted
 import com.example.ui.theme.GoRed
 import com.example.ui.theme.GoWhite
 import com.example.ui.theme.OutfitFamily
-import com.google.firebase.auth.FirebaseUser
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -85,24 +79,18 @@ private fun formatShortTime(tsMs: Long): String {
 }
 
 /**
- * One Account sign-in card (matches Web):
- * Email + Password (with Name on signup & Forgot? reset) + Continue with Google.
+ * Local-only Username + Password sign-in card.
+ * Saved on this phone only (no Email, no Google, no Firebase Auth).
  */
 @Composable
-fun OneAccountSignInCard(
+fun LocalUsernameSignInCard(
     authError: String?,
     authNotice: String?,
     isSendingAuth: Boolean,
-    onGoogleAuthSuccess: (FirebaseUser) -> Unit,
-    onGoogleAuthError: (String?) -> Unit,
-    onEmailSignIn: (String, String) -> Unit,
-    onEmailRegister: (String, String, String) -> Unit,
-    onSendPasswordReset: (String) -> Unit
+    onCreateAccount: (String, String) -> Unit,
+    onLogin: (String, String) -> Unit
 ) {
-    var isSignUp by remember { mutableStateOf(false) }
-    var ageConfirmed by remember { mutableStateOf(true) }
-    var nameInput by remember { mutableStateOf("") }
-    var emailInput by remember { mutableStateOf("") }
+    var usernameInput by remember { mutableStateOf("") }
     var passwordInput by remember { mutableStateOf("") }
     var passwordVisible by remember { mutableStateOf(false) }
 
@@ -114,93 +102,41 @@ fun OneAccountSignInCard(
         shape = RoundedCornerShape(16.dp)
     ) {
         Column(modifier = Modifier.padding(18.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Filled.Sync, contentDescription = null, tint = GoGold, modifier = Modifier.size(18.dp))
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text = "GOLDENODDS One Account",
-                    fontFamily = OutfitFamily,
-                    fontWeight = FontWeight.ExtraBold,
-                    fontSize = 18.sp,
-                    color = GoWhite
-                )
-            }
-            Spacer(modifier = Modifier.height(6.dp))
             Text(
-                text = "One account across Android, Web & iOS. Your slips, My Acca, favourites, followed tipsters, converted codes, and history sync in real time.",
+                text = "Username + Password - saved on this phone",
                 color = GoMuted,
-                fontSize = 12.sp
+                fontSize = 13.sp
             )
-            Spacer(modifier = Modifier.height(8.dp))
-            Text(
-                text = "Tumia Email sasa au Google kuingia haraka.",
-                color = GoGold,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.SemiBold
-            )
-
-            Spacer(modifier = Modifier.height(10.dp))
-
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { ageConfirmed = !ageConfirmed }
-            ) {
-                Checkbox(
-                    checked = ageConfirmed,
-                    onCheckedChange = { ageConfirmed = it },
-                    colors = CheckboxDefaults.colors(checkedColor = GoGold, checkmarkColor = GoBlack),
-                    modifier = Modifier.testTag("age_checkbox")
-                )
-                Text("I confirm I am 18 years or older", color = GoWhite, fontSize = 13.sp)
-            }
 
             if (!authError.isNullOrBlank()) {
-                Spacer(modifier = Modifier.height(6.dp))
+                Spacer(modifier = Modifier.height(8.dp))
                 Text(authError, color = GoRed, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
             }
             if (!authNotice.isNullOrBlank()) {
-                Spacer(modifier = Modifier.height(6.dp))
+                Spacer(modifier = Modifier.height(8.dp))
                 Text(authNotice, color = GoGreen, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
             }
 
-            Spacer(modifier = Modifier.height(10.dp))
-
-            if (isSignUp) {
-                OutlinedTextField(
-                    value = nameInput,
-                    onValueChange = { nameInput = it },
-                    label = { Text("Name") },
-                    placeholder = { Text("Your name") },
-                    singleLine = true,
-                    colors = fieldColors(),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("name_auth_input")
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-            }
+            Spacer(modifier = Modifier.height(14.dp))
 
             OutlinedTextField(
-                value = emailInput,
-                onValueChange = { emailInput = it },
-                label = { Text("Email") },
-                placeholder = { Text("you@example.com") },
+                value = usernameInput,
+                onValueChange = { usernameInput = it },
+                label = { Text("Username") },
+                placeholder = { Text("Username e.g. agtn") },
                 singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
                 colors = fieldColors(),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .testTag("email_auth_input")
+                    .testTag("username_auth_input")
             )
-            Spacer(modifier = Modifier.height(8.dp))
+            Spacer(modifier = Modifier.height(10.dp))
 
             OutlinedTextField(
                 value = passwordInput,
                 onValueChange = { passwordInput = it },
                 label = { Text("Password") },
-                placeholder = { Text(if (isSignUp) "At least 6 characters" else "Enter password") },
+                placeholder = { Text("Password") },
                 singleLine = true,
                 visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
@@ -219,7 +155,7 @@ fun OneAccountSignInCard(
                     .testTag("password_auth_input")
             )
 
-            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(modifier = Modifier.height(14.dp))
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -227,19 +163,12 @@ fun OneAccountSignInCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Button(
-                    onClick = {
-                        onGoogleAuthError(null)
-                        if (isSignUp) {
-                            onEmailRegister(nameInput, emailInput, passwordInput)
-                        } else {
-                            onEmailSignIn(emailInput, passwordInput)
-                        }
-                    },
-                    enabled = ageConfirmed && !isSendingAuth,
+                    onClick = { onCreateAccount(usernameInput, passwordInput) },
+                    enabled = !isSendingAuth,
                     modifier = Modifier
                         .weight(1f)
                         .height(48.dp)
-                        .testTag(if (isSignUp) "create_account_submit_button" else "login_button"),
+                        .testTag("create_account_button"),
                     shape = RoundedCornerShape(12.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = GoGold, contentColor = GoBlack)
                 ) {
@@ -247,77 +176,38 @@ fun OneAccountSignInCard(
                         CircularProgressIndicator(color = GoBlack, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
                     } else {
                         Text(
-                            text = if (isSignUp) "Create Account" else "Login",
+                            text = "Create Account",
                             fontWeight = FontWeight.ExtraBold,
                             fontSize = 13.sp
                         )
                     }
                 }
 
-                OutlinedButton(
-                    onClick = {
-                        onGoogleAuthError(null)
-                        isSignUp = !isSignUp
-                    },
+                Button(
+                    onClick = { onLogin(usernameInput, passwordInput) },
                     enabled = !isSendingAuth,
                     modifier = Modifier
                         .weight(1f)
                         .height(48.dp)
-                        .testTag("toggle_signup_button"),
+                        .testTag("login_button"),
                     shape = RoundedCornerShape(12.dp),
-                    border = ButtonDefaults.outlinedButtonBorder(enabled = true).copy(brush = SolidColor(GoBorderCode)),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = GoWhite, containerColor = GoCardInner)
+                    colors = ButtonDefaults.buttonColors(containerColor = GoGold, contentColor = GoBlack)
                 ) {
                     Text(
-                        text = if (isSignUp) "Back to Login" else "Create Account",
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 12.sp
+                        text = "Login",
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 13.sp
                     )
                 }
             }
 
-            if (!isSignUp) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End
-                ) {
-                    TextButton(
-                        onClick = {
-                            onGoogleAuthError(null)
-                            onSendPasswordReset(emailInput)
-                        },
-                        enabled = !isSendingAuth,
-                        modifier = Modifier.testTag("forgot_password_button")
-                    ) {
-                        Text("Forgot?", color = GoGold, fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                    }
-                }
-            } else {
-                Spacer(modifier = Modifier.height(10.dp))
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                HorizontalDivider(modifier = Modifier.weight(1f), color = GoBorder)
-                Text(
-                    text = "OR",
-                    color = GoMuted,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(horizontal = 10.dp)
-                )
-                HorizontalDivider(modifier = Modifier.weight(1f), color = GoBorder)
-            }
-
             Spacer(modifier = Modifier.height(12.dp))
-
-            GoogleSignInButton(
-                text = "Continue with Google",
-                enabled = ageConfirmed && !isSendingAuth,
-                onAuthSuccess = onGoogleAuthSuccess,
-                onAuthError = onGoogleAuthError
+            Text(
+                text = "Account is saved on this phone only.",
+                color = GoMuted,
+                fontSize = 11.sp,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth()
             )
         }
     }

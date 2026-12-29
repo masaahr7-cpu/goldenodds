@@ -44,6 +44,9 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import java.security.MessageDigest
+import java.util.Locale
 import java.util.UUID
 import kotlin.math.roundToInt
 
@@ -658,6 +661,106 @@ class GoldenOddsRepository(
         dao.markAllNotificationsRead()
     }
 
+    private fun sha256Hex(input: String): String {
+        val bytes = MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8))
+        return bytes.joinToString("") { "%02x".format(it) }
+    }
+
+    private fun formatLocalDisplayName(raw: String): String {
+        val clean = raw.trim()
+        if (clean.isEmpty()) return "Member"
+        return if (clean == clean.lowercase(Locale.US)) {
+            clean.replaceFirstChar { it.titlecase(Locale.US) }
+        } else {
+            clean
+        }
+    }
+
+    suspend fun localCreateAccount(rawUsername: String, password: String): Result<ProfileEntity> {
+        val clean = rawUsername.trim()
+        val key = clean.lowercase(Locale.US)
+        if (key.length < 2) {
+            return Result.failure(IllegalArgumentException("Enter a username (at least 2 characters)."))
+        }
+        if (password.length < 4) {
+            return Result.failure(IllegalArgumentException("Enter a password (at least 4 characters)."))
+        }
+        val usersJson = runCatching {
+            val raw = prefs.getLocalUsersJson()
+            if (raw.isBlank()) JSONObject() else JSONObject(raw)
+        }.getOrElse { JSONObject() }
+
+        if (usersJson.has(key)) {
+            return Result.failure(IllegalArgumentException("Username taken"))
+        }
+
+        val displayName = formatLocalDisplayName(clean)
+        val hash = sha256Hex(password)
+        usersJson.put(
+            key,
+            JSONObject().apply {
+                put("username", displayName)
+                put("passwordHash", hash)
+                put("createdAt", System.currentTimeMillis())
+            }
+        )
+        prefs.saveLocalUsersJson(usersJson.toString())
+
+        val defaultBookie = prefs.defaultBookmakerFlow.first()
+        val profile = ProfileEntity(
+            id = key,
+            name = displayName,
+            email = "",
+            phone = "",
+            role = UserRole.USER.key,
+            avatar = initials(displayName),
+            is18Confirmed = true,
+            defaultBookmaker = defaultBookie,
+            passwordHash = hash
+        )
+        dao.upsertProfile(profile)
+        prefs.saveLocalSession(key, displayName)
+        return Result.success(profile)
+    }
+
+    suspend fun localLogin(rawUsername: String, password: String): Result<ProfileEntity> {
+        val clean = rawUsername.trim()
+        val key = clean.lowercase(Locale.US)
+        if (key.isEmpty() || password.isEmpty()) {
+            return Result.failure(IllegalArgumentException("Wrong username or password"))
+        }
+        val usersJson = runCatching {
+            val raw = prefs.getLocalUsersJson()
+            if (raw.isBlank()) JSONObject() else JSONObject(raw)
+        }.getOrElse { JSONObject() }
+
+        val record = usersJson.optJSONObject(key)
+            ?: return Result.failure(IllegalArgumentException("Wrong username or password"))
+        val savedHash = record.optString("passwordHash", "")
+        if (savedHash.isBlank() || sha256Hex(password) != savedHash) {
+            return Result.failure(IllegalArgumentException("Wrong username or password"))
+        }
+
+        val displayName = record.optString("username", formatLocalDisplayName(clean))
+            .ifBlank { formatLocalDisplayName(clean) }
+        val defaultBookie = prefs.defaultBookmakerFlow.first()
+        val existing = dao.getProfileById(key)
+        val profile = existing ?: ProfileEntity(
+            id = key,
+            name = displayName,
+            email = "",
+            phone = "",
+            role = UserRole.USER.key,
+            avatar = initials(displayName),
+            is18Confirmed = true,
+            defaultBookmaker = defaultBookie,
+            passwordHash = savedHash
+        )
+        dao.upsertProfile(profile)
+        prefs.saveLocalSession(key, displayName)
+        return Result.success(profile)
+    }
+
     suspend fun syncGoogleUserProfile(user: FirebaseUser): Result<ProfileEntity> {
         val currentDefaultBookie = prefs.defaultBookmakerFlow.first()
         val displayName = user.displayName?.takeIf { it.isNotBlank() }
@@ -710,14 +813,7 @@ class GoldenOddsRepository(
     }
 
     suspend fun logout() {
-        val uid = firebase.auth.currentUser?.uid
-        val deviceId = prefs.getOrCreateDeviceId()
-        if (!uid.isNullOrBlank()) {
-            withContext(NonCancellable) {
-                syncService.removeCurrentDevice(uid, deviceId)
-            }
-        }
-        prefs.setCurrentUserId(null)
+        prefs.clearLocalSession()
     }
 
     suspend fun deleteAccount(userId: String) {

@@ -1426,193 +1426,100 @@ export function renderAdminSystem(container, state, actions) {
 
 export function renderAccount(container, state, actions) {
   if (!state.user) {
-    if (state.useLocalAuth) {
-      const authCard = el("div", { class: "card card-gold" });
-      authCard.appendChild(el("h2", { class: "section-title", text: "GOLDENODDS Account" }));
-      authCard.appendChild(el("p", { class: "sub", text: "Create a username and password to save your slips and track activity." }));
-      if (state.authError) authCard.appendChild(el("p", { class: "red", style: { fontSize: "12px", fontWeight: "700", marginTop: "8px" }, text: state.authError }));
-      if (state.authNotice) authCard.appendChild(el("p", { class: "green", style: { fontSize: "12px", fontWeight: "700", marginTop: "8px" }, text: state.authNotice }));
-
-      authCard.appendChild(
-        el("input", {
-          class: "input",
-          type: "text",
-          id: "wa-username",
-          placeholder: "Username",
-          autocomplete: "username",
-          autocapitalize: "none",
-          autocorrect: "off",
-          style: { marginTop: "12px" }
-        })
-      );
-      authCard.appendChild(
-        el("input", {
-          class: "input",
-          type: "password",
-          id: "wa-pass",
-          placeholder: "Password",
-          autocomplete: "current-password"
-        })
-      );
-      authCard.appendChild(
-        el("div", { class: "row", style: { gap: "8px", marginTop: "8px" } }, [
-          el("button", {
-            class: "btn btn-gold",
-            style: { flex: 1 },
-            text: "Create Account",
-            onClick: () =>
-              actions.localCreateAccount(
-                document.getElementById("wa-username")?.value || "",
-                document.getElementById("wa-pass")?.value || ""
-              )
-          }),
-          el("button", {
-            class: "btn btn-outline",
-            style: { flex: 1 },
-            text: "Login",
-            onClick: () =>
-              actions.localLogin(
-                document.getElementById("wa-username")?.value || "",
-                document.getElementById("wa-pass")?.value || ""
-              )
-          })
-        ])
-      );
+    const authCard = el("div", { class: "card card-gold" });
+    authCard.appendChild(el("h2", { class: "section-title", text: "Account & Sign-In" }));
+    authCard.appendChild(el("p", { class: "sub", text: "Username + Password - saved on this phone" }));
+    if (state.authError) {
       authCard.appendChild(
         el("p", {
-          class: "sub",
-          style: { fontSize: "11px", marginTop: "10px", textAlign: "center" },
-          text: "Account is saved on this phone only. If you change phone, create again."
+          class: "red",
+          style: { fontSize: "12px", fontWeight: "700", marginTop: "8px" },
+          text: state.authError
         })
       );
-      container.appendChild(authCard);
-      return;
     }
-
-    const isSignup = state.authTab === "signup";
-    const authCard = el("div", { class: "card card-gold" });
-    authCard.appendChild(el("h2", { class: "section-title", text: "GOLDENODDS One Account" }));
-    authCard.appendChild(el("p", { class: "sub", text: "Same account across Android, Web & iOS. Login with Email or Google — fast & easy." }));
-    authCard.appendChild(
-      el("div", { class: "tabs", style: { marginTop: "12px" } }, [
-        ["login", "Sign In"],
-        ["signup", "Create Account"]
-      ].map(([k, lbl]) =>
-        el("button", {
-          class: "tab-btn" + ((isSignup ? "signup" : "login") === k ? " active" : ""),
-          text: lbl,
-          onClick: () => actions.setAuthTab(k)
-        })
-      ))
-    );
-    authCard.appendChild(
-      el("label", { class: "row-wrap sub", style: { marginBottom: "6px", cursor: "pointer" } }, [
-        el("input", { type: "checkbox", checked: state.ageOk, onChange: (e) => actions.setAgeOk(e.target.checked) }),
-        "I confirm I am 18 years or older"
-      ])
-    );
-    authCard.appendChild(
-      el("label", { class: "row-wrap sub", style: { marginBottom: "10px", cursor: "pointer" } }, [
-        el("input", { type: "checkbox", checked: state.stayLoggedIn !== false, onChange: (e) => actions.setStayLoggedIn(e.target.checked) }),
-        "Stay Logged In"
-      ])
-    );
-    if (state.authError) authCard.appendChild(el("p", { class: "red", style: { fontSize: "12px", fontWeight: "700" }, text: state.authError }));
-    if (state.authNotice) authCard.appendChild(el("p", { class: "green", style: { fontSize: "12px", fontWeight: "700" }, text: state.authNotice }));
-
-    if (isSignup) {
-      authCard.appendChild(el("input", { class: "input", type: "text", id: "wa-name", placeholder: "Your Name", autocomplete: "name" }));
-    }
-    authCard.appendChild(el("input", { class: "input", type: "email", id: "wa-email", placeholder: "Email address", autocomplete: "email" }));
-    authCard.appendChild(el("input", { class: "input", type: "password", id: "wa-pass", placeholder: "Password (6+ chars)", autocomplete: isSignup ? "new-password" : "current-password" }));
-
-    if (isSignup) {
+    if (state.authNotice) {
       authCard.appendChild(
+        el("p", {
+          class: "green",
+          style: { fontSize: "12px", fontWeight: "700", marginTop: "8px" },
+          text: state.authNotice
+        })
+      );
+    }
+
+    authCard.appendChild(
+      el("input", {
+        class: "input",
+        type: "text",
+        id: "wa-username",
+        placeholder: "Username e.g. agtn",
+        autocomplete: "username",
+        autocapitalize: "none",
+        autocorrect: "off",
+        style: { marginTop: "12px" }
+      })
+    );
+    authCard.appendChild(
+      el("input", {
+        class: "input",
+        type: "password",
+        id: "wa-pass",
+        placeholder: "Password",
+        autocomplete: "current-password"
+      })
+    );
+    authCard.appendChild(
+      el("div", { class: "row", style: { gap: "8px", marginTop: "8px" } }, [
         el("button", {
           class: "btn btn-gold",
-          text: "Create Account & Sign In",
+          style: { flex: 1 },
+          text: "Create Account",
           onClick: () =>
-            actions.emailRegister(
-              document.getElementById("wa-email").value,
-              document.getElementById("wa-pass").value,
-              document.getElementById("wa-name")?.value || ""
+            actions.localCreateAccount(
+              document.getElementById("wa-username")?.value || "",
+              document.getElementById("wa-pass")?.value || ""
+            )
+        }),
+        el("button", {
+          class: "btn btn-gold",
+          style: { flex: 1 },
+          text: "Login",
+          onClick: () =>
+            actions.localLogin(
+              document.getElementById("wa-username")?.value || "",
+              document.getElementById("wa-pass")?.value || ""
             )
         })
-      );
-    } else {
-      authCard.appendChild(
-        el("button", {
-          class: "btn btn-gold",
-          text: "Sign In",
-          onClick: () => actions.emailLogin(document.getElementById("wa-email").value, document.getElementById("wa-pass").value)
-        })
-      );
-      authCard.appendChild(
-        el("button", {
-          class: "btn btn-outline btn-sm",
-          style: { marginTop: "8px" },
-          text: "Forgot?",
-          onClick: () => actions.emailReset(document.getElementById("wa-email").value)
-        })
-      );
-    }
-
-    authCard.appendChild(el("div", { style: { borderTop: "1px solid #222", marginTop: "14px", paddingTop: "12px" } }, [
-      el("button", {
-        class: "btn btn-outline",
-        disabled: Boolean(state.googleLoading),
-        text: state.googleLoading ? "Redirecting to Google..." : "Continue with Google",
-        onClick: actions.googleLogin
+      ])
+    );
+    authCard.appendChild(
+      el("p", {
+        class: "sub",
+        style: { fontSize: "11px", marginTop: "10px", textAlign: "center" },
+        text: "Account is saved on this phone only."
       })
-    ]));
+    );
     container.appendChild(authCard);
     return;
   }
 
-  const displayName = state.profile?.name || state.user.displayName || state.user.username || (state.user.email ? state.user.email.split("@")[0] : "Member");
-  const isAdmin = !state.user.isLocal && state.user.emailVerified && ADMIN_EMAILS.has(String(state.user.email || "").toLowerCase());
+  const displayName = state.profile?.name || state.user.displayName || state.user.username || "Member";
   container.appendChild(
     el("div", { class: "card card-gold" }, [
       el("div", { class: "row" }, [
         el("div", {}, [
           el("h2", { class: "card-title", text: `Welcome, ${displayName}` }),
-          el("div", { class: "sub", text: state.user.isLocal ? "Account saved on this phone" : (state.profile?.email || state.user.email || "") })
+          el("div", { class: "sub", text: "Account is saved on this phone only." })
         ]),
-        el("span", { class: badgeClass(state.user.isLocal ? "TODAY" : "SYNCED"), text: state.user.isLocal ? "LOCAL" : (state.profile?.role || "USER").toUpperCase() })
+        el("span", { class: badgeClass("TODAY"), text: "LOCAL" })
       ]),
       el("div", { class: "sub", style: { marginTop: "10px", marginBottom: "4px" }, text: "Default Bookmaker" }),
       renderBookieGrid(state.defaultBookie, actions.setDefaultBookie),
-      el("div", { class: "row", style: { marginTop: "12px" } }, [
-        el("button", { class: "btn btn-outline", text: "My Slips", onClick: () => actions.go("/my-slips") }),
-        el("button", { class: "btn btn-gold", text: "Logout", onClick: actions.logout })
-      ]),
-      isAdmin ? el("button", { class: "btn btn-outline", style: { marginTop: "8px" }, text: "System Status (Admin)", onClick: () => actions.go("/admin/system") }) : null
+      el("div", { class: "row", style: { marginTop: "12px", gap: "8px" } }, [
+        el("button", { class: "btn btn-outline", style: { flex: 1 }, text: "My Slips", onClick: () => actions.go("/my-slips") }),
+        el("button", { class: "btn btn-gold", style: { flex: 1 }, text: "Logout", onClick: actions.logout })
+      ])
     ])
   );
-
-  if (state.user.isLocal) return;
-
-  // Linked Devices (cloud accounts only)
-  const devCard = el("div", { class: "card card-gold" }, [
-    el("div", { class: "row" }, [
-      el("h3", { class: "card-title gold", text: `Logged-In Devices (${state.devices.length})` }),
-      el("span", { class: "badge badge-green", text: "SYNCED" })
-    ])
-  ]);
-  state.devices.forEach((d) => {
-    const isCur = d.deviceId === state.deviceId;
-    devCard.appendChild(
-      el("div", { class: "sub-item row" }, [
-        el("div", {}, [
-          el("strong", { text: `${d.deviceName}${isCur ? " (This device)" : ""}` }),
-          el("div", { class: "sub", text: `${String(d.platform || "web").toUpperCase()} · ${fmtDate(d.lastActiveAt)}` })
-        ]),
-        !isCur ? el("button", { class: "btn btn-danger btn-sm", text: "Log out", onClick: () => actions.revokeDevice(d.deviceId) }) : null
-      ])
-    );
-  });
-  if (state.devices.filter((d) => d.deviceId !== state.deviceId).length > 0) {
-    devCard.appendChild(el("button", { class: "btn btn-danger", style: { marginTop: "10px" }, text: "Log Out All Other Devices", onClick: actions.revokeOtherDevices }));
-  }
-  container.appendChild(devCard);
 }

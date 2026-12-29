@@ -1,4 +1,4 @@
-const CACHE_NAME = "goldenodds-web-v12";
+const CACHE_NAME = "goldenodds-web-v11";
 const SHELL_ASSETS = [
   "/",
   "/index.html",

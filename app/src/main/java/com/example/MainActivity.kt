@@ -34,12 +34,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import androidx.credentials.CredentialManager
 import com.example.data.model.AppScreen
 import com.example.data.model.BookmakerInfo
 import com.example.data.model.SlipWithDetails
 import com.example.ui.GoldenOddsViewModel
-import com.example.ui.auth.attemptAutoSignIn
 import com.example.ui.components.BookieLaunchInstructionDialog
 import com.example.ui.components.FloatingBottomNav
 import com.example.ui.components.FloatingMyAccaBar
@@ -158,13 +156,6 @@ private fun GoldenOddsRoot(
     }
 
     LaunchedEffect(Unit) {
-        val credentialManager = CredentialManager.create(context)
-        attemptAutoSignIn(
-            context = context,
-            credentialManager = credentialManager,
-            scope = this,
-            onAuthSuccess = { user -> vm.onGoogleAuthSuccess(user) }
-        )
         vm.snackbarEvents.collect { msg ->
             snackbarHostState.showSnackbar(msg)
         }
@@ -427,11 +418,8 @@ private fun GoldenOddsRoot(
                             authError = authError,
                             authNotice = authNotice,
                             isSendingAuth = isSendingAuth,
-                            onGoogleAuthSuccess = vm::onGoogleAuthSuccess,
-                            onGoogleAuthError = vm::setAuthError,
-                            onEmailSignIn = vm::signInWithEmail,
-                            onEmailRegister = vm::registerWithEmail,
-                            onSendPasswordReset = vm::sendPasswordReset,
+                            onLocalCreateAccount = vm::localCreateAccount,
+                            onLocalLogin = vm::localLogin,
                             onLogoutDevice = vm::logoutDevice,
                             onLogoutAllOtherDevices = vm::logoutAllOtherDevices,
                             onOpenSavedSlip = { bookieName, code ->

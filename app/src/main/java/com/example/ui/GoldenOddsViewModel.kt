@@ -42,7 +42,6 @@ import com.example.data.model.SyncedFavourite
 import com.example.data.model.SyncedHistoryItem
 import com.example.data.model.enrichSlipWithLiveMatches
 import com.example.data.remote.FirebaseService
-import com.example.ui.auth.OneAccountAuthHelper
 import com.google.firebase.auth.FirebaseUser
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
@@ -1362,92 +1361,46 @@ class GoldenOddsViewModel(
         }
     }
 
-    fun onGoogleAuthSuccess(user: FirebaseUser) {
+    fun localCreateAccount(rawUsername: String, password: String) {
         viewModelScope.launch {
             _authError.value = null
             _authNotice.value = null
-            repository.syncGoogleUserProfile(user)
+            _isSendingAuth.value = true
+            repository.localCreateAccount(rawUsername, password)
                 .onSuccess { profile ->
-                    startAccountSync(profile.id)
-                    showMessage("Welcome to GOLDENODDS, ${profile.name}!")
-                }
-                .onFailure { _authError.value = "Could not load your account right now. Please try again." }
-        }
-    }
-
-    fun signInWithEmail(rawEmail: String, password: String) {
-        viewModelScope.launch {
-            _authError.value = null
-            _authNotice.value = null
-            _isSendingAuth.value = true
-            OneAccountAuthHelper.signInWithEmail(rawEmail, password)
-                .onSuccess { user ->
                     _isSendingAuth.value = false
-                    onGoogleAuthSuccess(user)
+                    showMessage("Welcome, ${profile.name}")
                 }
                 .onFailure { err ->
                     _isSendingAuth.value = false
-                    _authError.value = err.message ?: "Login failed. Please try again."
+                    _authError.value = err.message ?: "Could not create account."
                 }
         }
     }
 
-    fun registerWithEmail(rawName: String, rawEmail: String, password: String) {
+    fun localLogin(rawUsername: String, password: String) {
         viewModelScope.launch {
             _authError.value = null
             _authNotice.value = null
             _isSendingAuth.value = true
-            OneAccountAuthHelper.registerWithEmail(rawName, rawEmail, password)
-                .onSuccess { user ->
+            repository.localLogin(rawUsername, password)
+                .onSuccess { profile ->
                     _isSendingAuth.value = false
-                    onGoogleAuthSuccess(user)
+                    showMessage("Welcome, ${profile.name}")
                 }
                 .onFailure { err ->
                     _isSendingAuth.value = false
-                    _authError.value = err.message ?: "Could not create account. Please try again."
+                    _authError.value = err.message ?: "Wrong username or password"
                 }
         }
     }
 
-    fun sendPasswordReset(rawEmail: String) {
-        viewModelScope.launch {
-            _authError.value = null
-            _authNotice.value = null
-            _isSendingAuth.value = true
-            OneAccountAuthHelper.sendPasswordReset(rawEmail)
-                .onSuccess {
-                    _isSendingAuth.value = false
-                    _authNotice.value = "Password reset link sent to ${rawEmail.trim()}. Check your email."
-                }
-                .onFailure { err ->
-                    _isSendingAuth.value = false
-                    _authError.value = err.message ?: "Could not send reset email right now."
-                }
-        }
+    fun onGoogleAuthSuccess(user: FirebaseUser) {
+        // Kept inactive when using local-only auth.
     }
 
     private fun completeEmailSignInFromUri(link: String) {
-        viewModelScope.launch {
-            val savedEmail = repository.getPendingEmailLinkEmail()
-            if (savedEmail.isNullOrBlank()) {
-                navigateTo(AppScreen.ACCOUNT)
-                _authError.value = "Enter your email on this device first to complete sign-in."
-                return@launch
-            }
-            _isSendingAuth.value = true
-            OneAccountAuthHelper.completeEmailSignInLink(savedEmail, link)
-                .onSuccess { user ->
-                    repository.clearPendingEmailLinkEmail()
-                    _isSendingAuth.value = false
-                    navigateTo(AppScreen.ACCOUNT)
-                    onGoogleAuthSuccess(user)
-                }
-                .onFailure { err ->
-                    _isSendingAuth.value = false
-                    navigateTo(AppScreen.ACCOUNT)
-                    _authError.value = err.message ?: "Sign-in link expired. Request a new one."
-                }
-        }
+        // Disabled — Account uses local username + password only.
     }
 
     fun toggleFavourite(favId: String, kind: String, title: String, subtitle: String) {
