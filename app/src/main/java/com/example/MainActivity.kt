@@ -372,6 +372,8 @@ private fun GoldenOddsRoot(
                         onStakeChange = vm::updatePastedSlipStake,
                         onAddLegsToAcca = vm::addPastedSlipLegsToAcca,
                         onSaveSlip = vm::saveActivePastedSlip,
+                        onSaveManualSlip = vm::saveManualPastedSlip,
+                        onToggleManualFallback = vm::toggleManualFallback,
                         onToggleFollowSlip = vm::toggleFollowActivePastedSlip,
                         onShareSlipLink = { slip -> shareText(slip.formatForWhiteLabelShare()) },
                         onShareSlipImage = { slip, stake ->

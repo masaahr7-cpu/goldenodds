@@ -11,20 +11,41 @@ import {
   SLIP_PROXY_BASE_URL
 } from "./config.js";
 
+const NON_SPORTYBET_ERROR = "This is not a SportyBet link, please paste SportyBet share link";
+
 export function parseSlipInput(rawInput, fallbackBookieName = "SportyBet TZ") {
   const text = String(rawInput || "").trim();
   if (!text) return null;
 
   const urlMatch = text.match(/https?:\/\/[^\s<>"']+/i);
-  const urlStr = urlMatch ? urlMatch[0].replace(/[.,;)\]]+$/, "") : "";
+  const bareDomainMatch = !urlMatch
+    ? text.match(/\b(?:www\.)?(?:[a-z0-9-]+\.)+(?:com|co\.tz|bet|ng|gh|ke|ug|net|org|io|app|tz|ly|me)(?:\/[^\s<>"']*)?/i)
+    : null;
+  const rawUrl = urlMatch ? urlMatch[0] : bareDomainMatch ? `https://${bareDomainMatch[0]}` : "";
+  const urlStr = rawUrl.replace(/[.,;)\]]+$/, "");
 
   let detected = null;
-  const low = (urlStr || text).toLowerCase();
+  let host = "";
+  if (urlStr) {
+    try {
+      host = new URL(urlStr).hostname.toLowerCase();
+    } catch {}
+  }
+  const matchTarget = host || urlStr.toLowerCase() || text.toLowerCase();
   for (const b of BOOKIES) {
-    if (b.domains.some((d) => low.includes(d))) {
+    if (b.domains.some((d) => matchTarget.includes(d))) {
       detected = b;
       break;
     }
+  }
+
+  // If user pasted a URL that does NOT match SportyBet or any supported bookie, reject clearly.
+  if (urlStr && !detected) {
+    return {
+      invalidBookieUrl: true,
+      url: urlStr,
+      error: NON_SPORTYBET_ERROR
+    };
   }
 
   let country = "tz";
@@ -33,43 +54,86 @@ export function parseSlipInput(rawInput, fallbackBookieName = "SportyBet TZ") {
       const u = new URL(urlStr);
       const c = u.searchParams.get("c");
       if (c && c.length <= 4) country = c.toLowerCase();
-      const codeParam =
-        u.searchParams.get("shareCode") ||
-        u.searchParams.get("bookingCode") ||
-        u.searchParams.get("code") ||
-        u.searchParams.get("bcode") ||
-        u.searchParams.get("slip");
-      if (codeParam) {
-        return {
-          code: codeParam.toUpperCase().replace(/[^A-Z0-9_-]/g, "").slice(0, 24),
-          bookie: detected || findBookie(fallbackBookieName),
-          country,
-          url: urlStr,
-          autoDetected: Boolean(detected)
-        };
-      }
+
       const segs = u.pathname.split("/").filter(Boolean);
-      const idx = segs.findIndex((s) => ["share", "slip", "booking", "b"].includes(s.toLowerCase()));
+      const countrySeg = segs.find((s) => ["tz", "ng", "gh", "ke", "ug", "zm"].includes(s.toLowerCase()));
+      if (countrySeg) country = countrySeg.toLowerCase();
+
+      // Check standard query params AND hash-fragment query params (SportyBet SPA links)
+      const searchSources = [u.searchParams];
+      if (u.hash && u.hash.includes("?")) {
+        searchSources.push(new URLSearchParams(u.hash.slice(u.hash.indexOf("?") + 1)));
+      }
+      for (const params of searchSources) {
+        const codeParam =
+          params.get("shareCode") ||
+          params.get("share") ||
+          params.get("bookingCode") ||
+          params.get("code") ||
+          params.get("bcode") ||
+          params.get("slip") ||
+          params.get("id");
+        if (codeParam) {
+          return {
+            code: codeParam.toUpperCase().replace(/[^A-Z0-9_-]/g, "").slice(0, 24),
+            bookie: detected || findBookie(fallbackBookieName),
+            country,
+            url: urlStr,
+            autoDetected: Boolean(detected),
+            isUrl: true
+          };
+        }
+      }
+
+      const idx = segs.findIndex((s) => ["share", "s", "slip", "booking", "b", "bet"].includes(s.toLowerCase()));
       if (idx >= 0 && segs[idx + 1]) {
         return {
           code: segs[idx + 1].toUpperCase().replace(/[^A-Z0-9_-]/g, "").slice(0, 24),
           bookie: detected || findBookie(fallbackBookieName),
           country,
           url: urlStr,
-          autoDetected: Boolean(detected)
+          autoDetected: Boolean(detected),
+          isUrl: true
         };
       }
+
+      // SportyBet short link with path like /tz/ABCD12 or sporty.bet/XYZ123
+      if (detected && segs.length > 0) {
+        const last = segs[segs.length - 1];
+        if (/^[A-Za-z0-9_-]{4,24}$/.test(last) && !["sport", "soccer", "football", "home", "live", "tz", "ng", "gh", "ke", "ug", "en"].includes(last.toLowerCase())) {
+          return {
+            code: last.toUpperCase(),
+            bookie: detected,
+            country,
+            url: urlStr,
+            autoDetected: true,
+            isUrl: true
+          };
+        }
+      }
+
+      // Valid SportyBet URL without an extractable code (e.g. generic share/short link)
+      return {
+        code: "",
+        bookie: detected || findBookie(fallbackBookieName),
+        country,
+        url: urlStr,
+        autoDetected: Boolean(detected),
+        isUrl: true,
+        needsManualCode: true
+      };
     } catch {}
   }
 
-  const inline = text.match(/(?:shareCode|bookingCode|code)\s*[:=]\s*([A-Za-z0-9_-]{3,24})/i);
+  const inline = text.match(/(?:shareCode|share|bookingCode|code)\s*[:=]\s*([A-Za-z0-9_-]{3,24})/i);
   if (inline) {
     return {
       code: inline[1].toUpperCase(),
       bookie: detected || findBookie(fallbackBookieName),
       country,
       url: urlStr,
-      autoDetected: Boolean(detected)
+      autoDetected: Boolean(detected),
+      isUrl: false
     };
   }
 
@@ -80,7 +144,8 @@ export function parseSlipInput(rawInput, fallbackBookieName = "SportyBet TZ") {
       bookie: detected || findBookie(fallbackBookieName),
       country,
       url: "",
-      autoDetected: Boolean(detected)
+      autoDetected: Boolean(detected),
+      isUrl: false
     };
   }
 
@@ -91,7 +156,8 @@ export function parseSlipInput(rawInput, fallbackBookieName = "SportyBet TZ") {
       bookie: detected || findBookie(fallbackBookieName),
       country,
       url: urlStr,
-      autoDetected: Boolean(detected)
+      autoDetected: Boolean(detected),
+      isUrl: false
     };
   }
   return null;
@@ -138,9 +204,37 @@ export function enrichSlipWithLive(slip, liveMatches) {
   return { ...slip, legs };
 }
 
+export function getCachedSportyBetSlip(code) {
+  try {
+    const cleanCode = String(code || "").toUpperCase().trim();
+    if (!cleanCode || typeof localStorage === "undefined") return null;
+    const raw = localStorage.getItem(`sportybet_${cleanCode}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (parsed && Array.isArray(parsed.legs) && parsed.legs.length > 0) return parsed;
+  } catch {}
+  return null;
+}
+
+export function setCachedSportyBetSlip(code, slip) {
+  try {
+    const cleanCode = String(code || "").toUpperCase().trim();
+    if (!cleanCode || !slip || !Array.isArray(slip.legs) || !slip.legs.length || typeof localStorage === "undefined") return;
+    localStorage.setItem(`sportybet_${cleanCode}`, JSON.stringify(slip));
+  } catch {}
+}
+
 export async function viewSlipViaBackend({ db, getDoc, doc, bookie, code, country = "tz", forceRefresh = false }) {
   const cleanCode = String(code || "").toUpperCase().trim();
   const cacheKey = safeId(`${bookie.key}_${cleanCode}`);
+
+  // 0. Instant localStorage cache for SportyBet (key: sportybet_5AP5QE)
+  if (!forceRefresh && bookie.key === "sportybet") {
+    const localCached = getCachedSportyBetSlip(cleanCode);
+    if (localCached) {
+      return { ok: true, fromCache: true, slip: localCached };
+    }
+  }
 
   // 1. Check shared Firestore cache first (saves credits & instant load)
   if (!forceRefresh) {
@@ -150,27 +244,56 @@ export async function viewSlipViaBackend({ db, getDoc, doc, bookie, code, countr
         const d = snap.data();
         const legs = Array.isArray(d.legs) ? d.legs : [];
         if (legs.length > 0) {
-          return {
-            ok: true,
-            fromCache: true,
-            slip: {
-              cacheKey,
-              bookmakerKey: d.bookmakerKey || bookie.key,
-              bookmakerName: d.bookmakerName || bookie.name,
-              country: d.country || country,
-              code: cleanCode,
-              legs,
-              totalOdds: Number(d.totalOdds) || legs.reduce((a, l) => a * (Number(l.odds) || 1), 1),
-              startsLabelEat: d.startsLabelEat || "",
-              viewCount: Number(d.viewCount || 1)
-            }
+          const cachedSlip = {
+            cacheKey,
+            bookmakerKey: d.bookmakerKey || bookie.key,
+            bookmakerName: d.bookmakerName || bookie.name,
+            country: d.country || country,
+            code: cleanCode,
+            legs,
+            totalOdds: Number(d.totalOdds) || legs.reduce((a, l) => a * (Number(l.odds) || 1), 1),
+            startsLabelEat: d.startsLabelEat || "",
+            viewCount: Number(d.viewCount || 1)
           };
+          if (bookie.key === "sportybet") setCachedSportyBetSlip(cleanCode, cachedSlip);
+          return { ok: true, fromCache: true, slip: cachedSlip };
         }
       }
     } catch {}
   }
 
-  // 2. Fall back to white-label backend proxy
+  // 2. For SportyBet, call same-origin serverless scraper (/api/sportybet) — never fetch sportybet.com directly from browser!
+  if (bookie.key === "sportybet") {
+    try {
+      const apiRes = await fetch(
+        `/api/sportybet?shareCode=${encodeURIComponent(cleanCode)}&c=${encodeURIComponent(country || "tz")}`,
+        { method: "GET", headers: { Accept: "application/json" } }
+      );
+      const apiJson = await apiRes.json().catch(() => null);
+      if (apiRes.ok && apiJson?.success && Array.isArray(apiJson.legs) && apiJson.legs.length > 0) {
+        const slip = {
+          cacheKey,
+          bookmakerKey: "sportybet",
+          bookmakerName: apiJson.bookmakerName || "SportyBet TZ",
+          country: apiJson.country || country,
+          code: cleanCode,
+          legs: apiJson.legs,
+          totalOdds: Number(apiJson.totalOdds) || apiJson.legs.reduce((a, l) => a * (Number(l.odds) || 1), 1),
+          startsLabelEat: "",
+          viewCount: 1
+        };
+        setCachedSportyBetSlip(cleanCode, slip);
+        return { ok: true, fromCache: false, slip };
+      }
+      if (apiJson && apiJson.reason === "blocked") {
+        return { ok: false, blocked: true, error: GENERIC_SLIP_ERROR };
+      }
+    } catch {
+      // Proxy unavailable (e.g. static host without serverless /api) — fall through to Cloud Function proxy
+    }
+  }
+
+  // 3. Fall back to white-label backend proxy
   try {
     const res = await fetch(`${SLIP_PROXY_BASE_URL}/viewSlip`, {
       method: "POST",
@@ -184,11 +307,11 @@ export async function viewSlipViaBackend({ db, getDoc, doc, bookie, code, countr
     });
     const json = await res.json().catch(() => null);
     if (!res.ok || !json?.ok || !json?.slip?.legs?.length) {
-      return { ok: false, error: GENERIC_SLIP_ERROR };
+      return { ok: false, blocked: true, error: GENERIC_SLIP_ERROR };
     }
     return { ok: true, fromCache: Boolean(json.fromCache), slip: json.slip };
   } catch {
-    return { ok: false, error: GENERIC_SLIP_ERROR };
+    return { ok: false, blocked: true, error: GENERIC_SLIP_ERROR };
   }
 }
 

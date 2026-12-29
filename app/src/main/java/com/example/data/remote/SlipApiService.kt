@@ -73,12 +73,21 @@ class SlipApiService {
         if (cleanCode.isEmpty()) {
             return@withContext SlipViewResponse(null, GENERIC_SLIP_NOT_FOUND_ERROR)
         }
+        val cleanCountry = country.lowercase(Locale.US).ifBlank { "tz" }
+
+        // 1. SportyBet auto-import directly on Android (native OkHttp has no browser CORS block)
+        if (bookmaker.shortLabel.equals("SportyBet", ignoreCase = true)) {
+            val direct = fetchSportyBetDirectly(bookmaker, cleanCode, cleanCountry, originalUrl)
+            if (direct != null) {
+                return@withContext SlipViewResponse(slip = direct, errorMessage = null)
+            }
+        }
 
         val payload = JSONObject().apply {
             put("bookmaker", bookmaker.shortLabel.lowercase(Locale.US))
             put("bookmakerName", bookmaker.name)
             put("code", cleanCode)
-            put("country", country.lowercase(Locale.US))
+            put("country", cleanCountry)
             if (originalUrl.isNotBlank()) put("url", originalUrl)
         }
 
@@ -120,7 +129,7 @@ class SlipApiService {
                 cacheKey = PastedSlipData.buildCacheKey(bKey, cleanCode),
                 bookmakerName = bookmaker.name,
                 bookmakerKey = bKey,
-                country = country.lowercase(Locale.US),
+                country = cleanCountry,
                 code = cleanCode,
                 originalUrl = originalUrl.ifBlank { bookmaker.buildDeepLink(cleanCode) },
                 legs = legs,
@@ -131,6 +140,137 @@ class SlipApiService {
                 viewCount = dataObj.optInt("viewCount", 1)
             ),
             errorMessage = null
+        )
+    }
+
+    private fun fetchSportyBetDirectly(
+        bookmaker: BookmakerInfo,
+        code: String,
+        country: String,
+        originalUrl: String
+    ): PastedSlipData? {
+        val safeCountry = if (country in setOf("tz", "ng", "gh", "ke", "ug", "zm")) country else "tz"
+        val userAgent = "Mozilla/5.0 (Linux; Android 10) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36"
+        val candidates = listOf(
+            "https://www.sportybet.com/api/$safeCountry/orders/share/$code",
+            "https://www.sportybet.com/api/$safeCountry/orders/share/$code?c=$safeCountry",
+            "https://www.sportybet.com/api/share/bet?shareCode=$code&c=$safeCountry",
+            "https://www.sportybet.com/api/bet/share?code=$code"
+        )
+        for (url in candidates) {
+            val body = runCatching {
+                val req = Request.Builder()
+                    .url(url)
+                    .get()
+                    .header("User-Agent", userAgent)
+                    .header("Accept", "application/json, text/plain, */*")
+                    .header("Accept-Language", "en-US,en;q=0.9")
+                    .header("Referer", "https://www.sportybet.com/$safeCountry/")
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) null else resp.body?.string()
+                }
+            }.getOrNull() ?: continue
+
+            val root = runCatching { JSONObject(body) }.getOrNull() ?: continue
+            val parsed = parseSportyBetJson(root, bookmaker, code, safeCountry, originalUrl)
+            if (parsed != null) return parsed
+        }
+        return null
+    }
+
+    private fun parseSportyBetJson(
+        root: JSONObject,
+        bookmaker: BookmakerInfo,
+        code: String,
+        country: String,
+        originalUrl: String
+    ): PastedSlipData? {
+        val data = root.optJSONObject("data") ?: root
+        val outcomes = data.optJSONArray("outcomes")
+            ?: data.optJSONArray("events")
+            ?: data.optJSONObject("betSlip")?.optJSONArray("outcomes")
+            ?: data.optJSONArray("selections")
+            ?: return null
+
+        val legs = mutableListOf<PastedSlipLeg>()
+        for (i in 0 until outcomes.length()) {
+            val o = outcomes.optJSONObject(i) ?: continue
+            val home = o.optString("homeTeamName").ifBlank { o.optString("homeTeam") }.trim()
+            val away = o.optString("awayTeamName").ifBlank { o.optString("awayTeam") }.trim()
+            val title = o.optString("gameName").ifBlank {
+                o.optString("eventName").ifBlank {
+                    if (home.isNotBlank() && away.isNotBlank()) "$home vs $away" else ""
+                }
+            }.trim()
+            if (title.isBlank()) continue
+
+            val marketObj = o.optJSONArray("markets")?.optJSONObject(0) ?: o.optJSONObject("market")
+            val pickObj = marketObj?.optJSONArray("outcomes")?.optJSONObject(0)
+            val market = marketObj?.optString("desc")?.ifBlank { marketObj.optString("name") }
+                ?.ifBlank { "1X2" } ?: "1X2"
+            val pick = pickObj?.optString("desc")?.ifBlank { pickObj.optString("name") }
+                ?.ifBlank { "Pick" } ?: "Pick"
+            val oddsStr = pickObj?.optString("odds").orEmpty().ifBlank { o.optString("odds") }
+            val odds = oddsStr.toDoubleOrNull() ?: continue
+            if (odds < 1.01) continue
+
+            val sportObj = o.optJSONObject("sport")
+            val league = sportObj?.optJSONObject("category")
+                ?.optJSONObject("tournament")
+                ?.optString("name")
+                .orEmpty()
+                .ifBlank { "Football" }
+            val sportName = sportObj?.optString("name").orEmpty().ifBlank { "Football" }
+            val startMs = o.optLong("estimateStartTime", 0L)
+            val kickoffIso = if (startMs > 0L) {
+                runCatching {
+                    java.time.Instant.ofEpochMilli(startMs).toString()
+                }.getOrDefault("")
+            } else ""
+
+            legs.add(
+                PastedSlipLeg(
+                    index = legs.size + 1,
+                    matchTitle = title,
+                    homeTeam = home.ifBlank { title.substringBefore(" vs ").trim() },
+                    awayTeam = away.ifBlank { title.substringAfter(" vs ", "").trim() },
+                    league = league,
+                    market = market,
+                    pick = pick,
+                    odds = odds,
+                    sport = sportName,
+                    kickoffIso = kickoffIso,
+                    matchId = o.optString("eventId").ifBlank { o.optString("gameId") }
+                )
+            )
+        }
+        if (legs.isEmpty()) return null
+
+        val ticketOdds = data.optJSONObject("ticket")
+            ?.optString("displayTotalOdds")
+            ?.toDoubleOrNull()
+        val rawTotal = ticketOdds
+            ?: data.optDouble("totalOdds", 0.0).takeIf { it > 1.0 }
+            ?: legs.fold(1.0) { acc, l -> acc * l.odds }
+        val bKey = bookmaker.shortLabel.lowercase(Locale.US)
+        val shareUrl = originalUrl.ifBlank {
+            "https://www.sportybet.com/?shareCode=$code&c=$country"
+        }
+
+        return PastedSlipData(
+            cacheKey = PastedSlipData.buildCacheKey(bKey, code),
+            bookmakerName = "SportyBet ${country.uppercase(Locale.US)}",
+            bookmakerKey = bKey,
+            country = country,
+            code = code,
+            originalUrl = shareUrl,
+            legs = legs,
+            totalOdds = rawTotal,
+            startsLabelEat = legs.firstOrNull { it.kickoffEat.isNotBlank() }?.kickoffEat.orEmpty(),
+            fetchedAtMs = System.currentTimeMillis(),
+            fromCache = false,
+            viewCount = 1
         )
     }
 

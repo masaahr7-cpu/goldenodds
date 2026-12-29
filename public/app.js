@@ -2,6 +2,7 @@
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.5/firebase-app.js";
 import {
   browserLocalPersistence,
+  browserSessionPersistence,
   createUserWithEmailAndPassword,
   getAuth,
   getRedirectResult,
@@ -75,7 +76,102 @@ import {
 
 const fbApp = initializeApp(FIREBASE_CONFIG);
 const auth = getAuth(fbApp);
-const authPersistenceReady = setPersistence(auth, browserLocalPersistence).catch(() => {});
+const STAY_LOGGED_KEY = "go_stay_logged_in";
+const SESSION_BACKUP_KEY = "go_auth_session";
+const LOCAL_SLIPS_KEY = "go_manual_slips";
+
+function readStayLoggedIn() {
+  return localStorage.getItem(STAY_LOGGED_KEY) !== "0";
+}
+
+function saveSessionBackup(user) {
+  try {
+    if (!user) {
+      localStorage.removeItem(SESSION_BACKUP_KEY);
+      return;
+    }
+    localStorage.setItem(
+      SESSION_BACKUP_KEY,
+      JSON.stringify({
+        uid: user.uid,
+        email: user.email || "",
+        displayName: user.displayName || "",
+        phoneNumber: user.phoneNumber || "",
+        savedAt: Date.now()
+      })
+    );
+  } catch {}
+}
+
+function loadSessionBackup() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(SESSION_BACKUP_KEY) || "null");
+    return raw && raw.uid ? raw : null;
+  } catch {
+    return null;
+  }
+}
+
+function loadLocalManualSlips() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(LOCAL_SLIPS_KEY) || "[]");
+    return Array.isArray(raw) ? raw : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveLocalManualSlips(list) {
+  try {
+    localStorage.setItem(LOCAL_SLIPS_KEY, JSON.stringify(list.slice(0, 40)));
+  } catch {}
+}
+
+function applyAuthPersistence(stay = readStayLoggedIn()) {
+  const mode = stay ? browserLocalPersistence : browserSessionPersistence;
+  return setPersistence(auth, mode).catch(() => {});
+}
+
+function formatAuthError(err, mode = "login") {
+  const code = err?.code || "";
+  if (code === "auth/invalid-credential" || code === "auth/wrong-password") {
+    return "Wrong email or password. Please double-check and try again.";
+  }
+  if (code === "auth/user-not-found") {
+    return "No account found for this email. Tap Register to create one.";
+  }
+  if (code === "auth/invalid-email") {
+    return "Invalid email address format.";
+  }
+  if (code === "auth/email-already-in-use") {
+    return "Account already exists for this email. Tap Sign In instead.";
+  }
+  if (code === "auth/weak-password") {
+    return "Password is too weak. Use at least 6 characters.";
+  }
+  if (code === "auth/network-request-failed") {
+    return "Network error. Check your internet connection and try again.";
+  }
+  if (code === "auth/too-many-requests") {
+    return "Too many attempts. Wait a minute and try again.";
+  }
+  if (code === "auth/user-disabled") {
+    return "This account has been disabled. Contact support.";
+  }
+  if (code === "auth/unauthorized-domain") {
+    return `Domain (${window.location.hostname}) is not authorized in Firebase Console > Authentication > Authorized Domains.`;
+  }
+  if (code === "auth/operation-not-allowed") {
+    return "This sign-in method is not enabled in Firebase Console.";
+  }
+  if (mode === "register") return "Could not create account. Check your email, password, and internet connection.";
+  if (mode === "reset") return "Could not send reset email. Check the address and try again.";
+  if (mode === "phone") return "Could not send verification code. Check number (+255...) and try again.";
+  if (mode === "google") return "Google sign-in failed - please use Email login or allow popups for goldenodds.co.tz";
+  return "Could not sign in. Check your details and internet connection.";
+}
+
+const authPersistenceReady = applyAuthPersistence(readStayLoggedIn());
 const db = initializeFirestore(fbApp, {}, DATABASE_ID);
 
 // ---------- Device Identity ----------
@@ -169,6 +265,13 @@ const state = {
   pasteBookie: localDraft.defaultBookie,
   pasteLoading: false,
   pasteError: "",
+  extractedSlipCode: "",
+  extractedSlipBookie: "",
+  showManualSlipFallback: false,
+  manualSlipCode: "",
+  manualSlipOdds: "",
+  manualSlipLegs: "",
+  localSavedSlips: loadLocalManualSlips(),
   activePastedSlip: null,
   activeConversions: {},
   convertingTo: "",
@@ -180,8 +283,10 @@ const state = {
   convResult: null,
   authTab: "email",
   ageOk: false,
+  stayLoggedIn: readStayLoggedIn(),
   authError: "",
   authNotice: "",
+  googleLoading: false,
   phonePending: false,
   systemMetrics: null,
   modal: null,
@@ -538,8 +643,24 @@ function attachPublicListeners() {
 // ---------- Slip & Converter Actions ----------
 async function viewPastedSlip(forceRefresh = false) {
   const parsed = parseSlipInput(state.pasteRaw, state.pasteBookie);
-  if (!parsed || !parsed.code) {
-    state.pasteError = "Paste a valid booking link or code.";
+  if (!parsed) {
+    state.pasteError = "Paste a SportyBet link or booking code first.";
+    render();
+    return;
+  }
+  if (parsed.invalidBookieUrl) {
+    state.extractedSlipCode = "";
+    state.extractedSlipBookie = "";
+    state.pasteError = parsed.error || "This is not a SportyBet link, please paste SportyBet share link";
+    render();
+    return;
+  }
+  if (!parsed.code) {
+    state.pasteBookie = parsed.bookie.name;
+    state.extractedSlipCode = "";
+    state.extractedSlipBookie = parsed.bookie.short;
+    state.showManualSlipFallback = true;
+    state.pasteError = "SportyBet blocked auto-read. Paste your Bet Code + Odds manually";
     render();
     return;
   }
@@ -550,8 +671,13 @@ async function viewPastedSlip(forceRefresh = false) {
   }
 
   state.pasteBookie = parsed.bookie.name;
+  state.extractedSlipCode = parsed.code;
+  state.extractedSlipBookie = parsed.bookie.short;
+  state.manualSlipCode = parsed.code;
   state.pasteLoading = true;
   state.pasteError = "";
+  state.pasteAutoReadFailed = false;
+  state.showManualSlipFallback = false;
   state.activeConversions = {};
   render();
 
@@ -567,7 +693,10 @@ async function viewPastedSlip(forceRefresh = false) {
 
   state.pasteLoading = false;
   if (!res.ok) {
-    state.pasteError = res.error || GENERIC_SLIP_ERROR;
+    state.pasteAutoReadFailed = true;
+    state.showManualSlipFallback = false;
+    state.manualSlipCode = parsed.code;
+    state.pasteError = `Could not auto-read ${parsed.bookie.short} ${parsed.code} right now. Tap Retry or Open ${parsed.bookie.short}.`;
     render();
     return;
   }
@@ -577,6 +706,8 @@ async function viewPastedSlip(forceRefresh = false) {
     state.guestRemaining = getGuestQuotaRemaining();
   }
 
+  state.pasteAutoReadFailed = false;
+  state.showManualSlipFallback = false;
   state.activePastedSlip = enrichSlipWithLive(res.slip, state.liveMatches);
   logHistory("view_slip", `Viewed ${parsed.bookie.short} ${parsed.code}`, `${(res.slip.legs || []).length} legs`);
   render();
@@ -897,20 +1028,142 @@ const actions = {
 
   setPasteRaw(v) {
     state.pasteRaw = v;
+    state.pasteError = "";
     const p = parseSlipInput(v, state.pasteBookie);
-    if (p && p.autoDetected) state.pasteBookie = p.bookie.name;
+    if (!p) {
+      state.extractedSlipCode = "";
+      state.extractedSlipBookie = "";
+    } else if (p.invalidBookieUrl) {
+      state.extractedSlipCode = "";
+      state.extractedSlipBookie = "";
+      state.pasteError = p.error || "This is not a SportyBet link, please paste SportyBet share link";
+    } else {
+      if (p.autoDetected) state.pasteBookie = p.bookie.name;
+      state.extractedSlipCode = p.code || "";
+      state.extractedSlipBookie = p.bookie.short;
+      state.pasteAutoReadFailed = false;
+      if (p.code) state.manualSlipCode = p.code;
+    }
     render();
   },
   async pasteFromClipboard() {
     try {
-      const txt = await navigator.clipboard.readText();
-      if (txt) {
-        actions.setPasteRaw(txt);
-        showToast("Pasted from clipboard.");
-      } else showToast("Clipboard is empty.");
-    } catch {
-      showToast("Long-press inside the box to paste.");
+      if (navigator.clipboard && typeof navigator.clipboard.readText === "function") {
+        const txt = await navigator.clipboard.readText();
+        if (txt && txt.trim()) {
+          actions.setPasteRaw(txt.trim());
+          showToast("Pasted from clipboard.");
+          return;
+        }
+        showToast("Clipboard is empty. Copy your SportyBet link first.");
+        return;
+      }
+    } catch {}
+    const box = document.getElementById("paste-raw");
+    if (box) {
+      box.focus();
+      box.scrollIntoView({ block: "center", behavior: "smooth" });
     }
+    showToast("Tap and hold inside the box, then tap Paste.");
+  },
+  toggleManualSlipFallback(show) {
+    state.showManualSlipFallback = Boolean(show);
+    if (show && state.extractedSlipCode && !state.manualSlipCode) {
+      state.manualSlipCode = state.extractedSlipCode;
+    }
+    render();
+  },
+  setManualSlipField(field, val) {
+    state[field] = val;
+  },
+  async saveManualSlip({ code, matchTitle, market, legOdds, totalOdds, stakeTzs }) {
+    const cleanCode = String(code || "").trim().toUpperCase().replace(/[^A-Z0-9_-]/g, "") || "MANUAL";
+    const match = String(matchTitle || "").trim();
+    const mkt = String(market || "").trim() || "Bet Code";
+    const lOdds = Number(legOdds);
+    const tOdds = Number(totalOdds);
+    const stake = Math.max(0, Math.round(Number(stakeTzs) || state.stakeTzs || 2000));
+    const effectiveOdds = Number.isFinite(tOdds) && tOdds >= 1.01 ? tOdds : Number.isFinite(lOdds) && lOdds >= 1.01 ? lOdds : 0;
+
+    if (effectiveOdds < 1.01) {
+      state.pasteError = "Enter Total Odds or Odds per leg (e.g. 1.85).";
+      return render();
+    }
+
+    const bookie = findBookie(state.pasteBookie);
+    const legLabel = match || `${bookie.short} Slip ${cleanCode}`;
+    const placeholderLegs = [
+      {
+        matchTitle: legLabel,
+        market: mkt,
+        pick: cleanCode,
+        odds: Number.isFinite(lOdds) && lOdds >= 1.01 ? lOdds : effectiveOdds
+      }
+    ];
+    const localRecord = {
+      id: safeId(`${bookie.key}_${cleanCode}`),
+      bookmakerKey: bookie.key,
+      bookmakerName: bookie.name,
+      code: cleanCode,
+      country: "tz",
+      totalOdds: effectiveOdds,
+      stakeTzs: stake,
+      legsCount: 1,
+      legs: placeholderLegs,
+      localOnly: !state.user,
+      savedAtMs: Date.now()
+    };
+
+    const nextLocal = [localRecord, ...state.localSavedSlips.filter((x) => x.code !== cleanCode)];
+    state.localSavedSlips = nextLocal;
+    saveLocalManualSlips(nextLocal);
+    state.stakeTzs = stake;
+    state.pasteError = "";
+    state.manualSlipCode = "";
+    state.manualSlipMatch = "";
+    state.manualSlipMarket = "";
+    state.manualSlipLegOdds = "";
+    state.manualSlipOdds = "";
+    state.showManualSlipFallback = false;
+
+    if (state.user) {
+      const tipsterName = state.profile?.name || state.user.displayName || state.user.email?.split("@")[0] || "Member";
+      try {
+        await setDoc(doc(db, "users", state.user.uid, "saved_slips", localRecord.id), {
+          bookmakerKey: bookie.key,
+          bookmakerName: bookie.name,
+          code: cleanCode,
+          country: "tz",
+          legs: placeholderLegs,
+          legsCount: 1,
+          stakeTzs: stake,
+          totalOdds: effectiveOdds,
+          source: "manual",
+          savedAt: serverTimestamp()
+        });
+        await addDoc(collection(db, "slips"), {
+          userId: state.user.uid,
+          tipsterId: state.user.uid,
+          tipsterName,
+          title: `${bookie.short} Slip · ${cleanCode}`,
+          status: "PENDING",
+          totalOdds: effectiveOdds,
+          stakeTzs: stake,
+          isSlipOfDay: false,
+          approved: true,
+          legs: placeholderLegs.map((l) => ({ home: l.matchTitle, away: "", league: bookie.name, market: l.market, selection: cleanCode, odds: l.odds })),
+          bookingCodes: bookie.key === "sportybet" ? { sportybet_code: cleanCode } : { [`${bookie.key}_code`]: cleanCode },
+          createdAt: serverTimestamp()
+        });
+        logHistory("save_slip", `Saved ${bookie.short} ${cleanCode}`, `${fmtOdds(effectiveOdds)}x`);
+        showToast("Slip saved to History & Ranks!");
+      } catch {
+        showToast("Slip saved on this device. Sign in again to sync to Ranks.");
+      }
+    } else {
+      showToast("Slip saved on this device! Sign in to also post to Ranks.");
+    }
+    render();
   },
   setPasteBookie(name) {
     state.pasteBookie = name;
@@ -948,26 +1201,65 @@ const actions = {
     render();
   },
   async savePastedSlip(slip) {
-    if (!state.user) {
-      showToast("Sign in to save slips across Android & Web.");
-      return go("/account");
-    }
     const id = safeId(`${slip.bookmakerKey || findBookie(slip.bookmakerName).key}_${slip.code}`);
-    const totalOdds = (slip.legs || []).reduce((a, l) => a * (Number(l.odds) || 1), 1);
+    const totalOdds = Number(slip.totalOdds) > 1
+      ? Number(slip.totalOdds)
+      : (slip.legs || []).reduce((a, l) => a * (Number(l.odds) || 1), 1);
+    const stake = Math.max(0, Math.round(Number(slip.stakeTzs) || state.stakeTzs || 2000));
+    const localRecord = {
+      id,
+      bookmakerKey: slip.bookmakerKey || findBookie(slip.bookmakerName).key,
+      bookmakerName: slip.bookmakerName,
+      code: slip.code,
+      country: slip.country || "tz",
+      totalOdds,
+      stakeTzs: stake,
+      legsCount: (slip.legs || []).length,
+      legs: slip.legs || [],
+      localOnly: !state.user,
+      savedAtMs: Date.now()
+    };
+    const nextLocal = [localRecord, ...state.localSavedSlips.filter((x) => x.code !== slip.code)];
+    state.localSavedSlips = nextLocal;
+    saveLocalManualSlips(nextLocal);
+    state.stakeTzs = stake;
+
+    if (!state.user) {
+      showToast("Saved on this device! Sign in to sync to Leaderboard & Android.");
+      render();
+      return;
+    }
+    const tipsterName = state.profile?.name || state.user.displayName || state.user.email?.split("@")[0] || "Member";
     try {
       await setDoc(doc(db, "users", state.user.uid, "saved_slips", id), {
-        bookmakerKey: slip.bookmakerKey || findBookie(slip.bookmakerName).key,
+        bookmakerKey: localRecord.bookmakerKey,
         bookmakerName: slip.bookmakerName,
         code: slip.code,
         country: slip.country || "tz",
         legs: slip.legs || [],
+        legsCount: (slip.legs || []).length,
+        stakeTzs: stake,
         totalOdds,
         savedAt: serverTimestamp()
       });
-      logHistory("save_slip", `Saved ${slip.bookmakerName} ${slip.code}`);
-      showToast("Slip saved & synced with Android!");
+      await addDoc(collection(db, "slips"), {
+        userId: state.user.uid,
+        tipsterId: state.user.uid,
+        tipsterName,
+        title: `${slip.bookmakerName} · ${slip.code}`,
+        status: "PENDING",
+        totalOdds,
+        stakeTzs: stake,
+        isSlipOfDay: false,
+        bookmakerCode: slip.code,
+        legsCount: (slip.legs || []).length,
+        createdAt: serverTimestamp()
+      });
+      logHistory("save_slip", `Saved ${slip.bookmakerName} ${slip.code}`, `${(slip.legs || []).length} legs · ${totalOdds.toFixed(2)}x`);
+      showToast("Saved to My Slips & Leaderboard!");
+      render();
     } catch {
-      showToast("Could not save slip.");
+      showToast("Saved locally. Cloud sync failed — please retry.");
     }
   },
   downloadPastedSlip(slip) {
@@ -1046,22 +1338,39 @@ const actions = {
     state.ageOk = v;
     state.authError = "";
   },
+  setStayLoggedIn(v) {
+    state.stayLoggedIn = Boolean(v);
+    localStorage.setItem(STAY_LOGGED_KEY, state.stayLoggedIn ? "1" : "0");
+    applyAuthPersistence(state.stayLoggedIn);
+  },
   async emailLogin(email, pass) {
     state.authError = "";
     state.authNotice = "";
+    const cleanEmail = String(email || "").trim();
+    if (!cleanEmail || !pass) {
+      state.authError = "Enter both your email address and password.";
+      return render();
+    }
     try {
-      await signInWithEmailAndPassword(auth, email.trim(), pass);
+      await applyAuthPersistence(state.stayLoggedIn);
+      const cred = await signInWithEmailAndPassword(auth, cleanEmail, pass);
+      saveSessionBackup(cred.user);
       showToast("Signed in — syncing your One Account!");
     } catch (e) {
-      state.authError = e?.code === "auth/invalid-credential" ? "Wrong email or password." : "Could not sign in. Check details.";
+      state.authError = formatAuthError(e, "login");
       render();
     }
   },
   async emailRegister(email, pass) {
     state.authError = "";
     state.authNotice = "";
+    const cleanEmail = String(email || "").trim();
     if (!state.ageOk) {
       state.authError = "Please confirm you are 18 years or older.";
+      return render();
+    }
+    if (!cleanEmail) {
+      state.authError = "Enter your email address.";
       return render();
     }
     if ((pass || "").length < 6) {
@@ -1069,10 +1378,12 @@ const actions = {
       return render();
     }
     try {
-      await createUserWithEmailAndPassword(auth, email.trim(), pass);
+      await applyAuthPersistence(state.stayLoggedIn);
+      const cred = await createUserWithEmailAndPassword(auth, cleanEmail, pass);
+      saveSessionBackup(cred.user);
       showToast("Account created & synced!");
     } catch (e) {
-      state.authError = e?.code === "auth/email-already-in-use" ? "Account already exists. Tap Sign In." : "Could not create account.";
+      state.authError = formatAuthError(e, "register");
       render();
     }
   },
@@ -1084,8 +1395,8 @@ const actions = {
     try {
       await sendPasswordResetEmail(auth, email.trim());
       state.authNotice = "Password reset link sent to your email.";
-    } catch {
-      state.authError = "Could not send reset email.";
+    } catch (e) {
+      state.authError = formatAuthError(e, "reset");
     }
     render();
   },
@@ -1102,25 +1413,28 @@ const actions = {
       return render();
     }
     try {
+      await applyAuthPersistence(state.stayLoggedIn);
       if (!recaptchaVerifier) {
         recaptchaVerifier = new RecaptchaVerifier(auth, "recaptcha-container", { size: "invisible" });
       }
       phoneConfirmation = await signInWithPhoneNumber(auth, phone, recaptchaVerifier);
       state.phonePending = true;
       state.authNotice = `6-digit code sent to ${phone}.`;
-    } catch {
-      state.authError = "Could not send verification code. Try again shortly.";
+    } catch (e) {
+      state.authError = formatAuthError(e, "phone");
     }
     render();
   },
   async confirmPhoneOtp(code) {
     if (!phoneConfirmation) return;
     try {
-      await phoneConfirmation.confirm(String(code || "").trim());
+      await applyAuthPersistence(state.stayLoggedIn);
+      const cred = await phoneConfirmation.confirm(String(code || "").trim());
+      saveSessionBackup(cred.user);
       state.phonePending = false;
       showToast("Phone verified & synced!");
-    } catch {
-      state.authError = "Invalid verification code.";
+    } catch (e) {
+      state.authError = formatAuthError(e, "phone");
       render();
     }
   },
@@ -1134,32 +1448,41 @@ const actions = {
       return render();
     }
     try {
+      await applyAuthPersistence(state.stayLoggedIn);
       await sendSignInLinkToEmail(auth, email.trim(), {
         url: `${location.origin}/account`,
         handleCodeInApp: true
       });
       localStorage.setItem("go_email_for_link", email.trim());
       state.authNotice = "Sign-in link sent! Open it on this device.";
-    } catch {
-      state.authError = "Could not send sign-in link.";
+    } catch (e) {
+      state.authError = formatAuthError(e, "login");
     }
     render();
   },
   async googleLogin() {
+    if (state.googleLoading) return;
     state.authError = "";
     state.authNotice = "";
     if (!state.ageOk) {
       state.authError = "Please confirm you are 18 years or older.";
       return render();
     }
+    state.googleLoading = true;
+    state.authNotice = "Redirecting to Google...";
+    render();
     try {
       await authPersistenceReady;
-      await setPersistence(auth, browserLocalPersistence);
+      await applyAuthPersistence(state.stayLoggedIn);
+      sessionStorage.setItem("go_auth_redirect_pending", "1");
       const provider = new GoogleAuthProvider();
       provider.setCustomParameters({ prompt: "select_account" });
       await signInWithRedirect(auth, provider);
-    } catch {
-      state.authError = "Google sign-in failed - please use Email login or allow popups for goldenodds.co.tz";
+    } catch (err) {
+      sessionStorage.removeItem("go_auth_redirect_pending");
+      state.googleLoading = false;
+      state.authNotice = "";
+      state.authError = formatAuthError(err, "google");
       render();
     }
   },
@@ -1167,6 +1490,7 @@ const actions = {
     if (state.user) {
       try { await deleteDoc(doc(db, "users", state.user.uid, "devices", state.deviceId)); } catch {}
     }
+    saveSessionBackup(null);
     await signOut(auth);
     showToast("Signed out of this device.");
   },
@@ -1497,18 +1821,42 @@ async function handleEmailLinkIfPresent() {
 }
 
 async function handleRedirectResult() {
+  const wasPending = sessionStorage.getItem("go_auth_redirect_pending") === "1";
+  if (wasPending) {
+    state.googleLoading = true;
+    state.authNotice = "Completing Google sign-in...";
+    render();
+  }
   try {
     await authPersistenceReady;
     const result = await getRedirectResult(auth);
+    sessionStorage.removeItem("go_auth_redirect_pending");
+    state.googleLoading = false;
     if (result?.user) {
       state.authError = "";
       state.authNotice = "";
       state.user = result.user;
       showToast("Signed in & synced!");
-      if (state.route === "/account") render();
+      if (state.route !== "/account") {
+        state.route = "/account";
+        history.replaceState({}, "", "/account");
+        updateSeoForRoute("/account", null);
+      }
+      render();
+    } else if (wasPending) {
+      state.authNotice = "";
+      render();
     }
-  } catch {
-    state.authError = "Google sign-in failed - please use Email login or allow popups for goldenodds.co.tz";
+  } catch (err) {
+    sessionStorage.removeItem("go_auth_redirect_pending");
+    state.googleLoading = false;
+    state.authNotice = "";
+    if (err?.code !== "auth/redirect-cancelled-by-user") {
+      state.authError =
+        err?.code === "auth/unauthorized-domain"
+          ? "Google sign-in failed - domain not authorized in Firebase Console. Please use Email login or add goldenodds.co.tz."
+          : "Google sign-in failed - please use Email login or allow popups for goldenodds.co.tz";
+    }
     render();
   }
 }
@@ -1518,14 +1866,15 @@ function init() {
   setupInstallPrompt();
   setupNetworkBanner();
   registerServiceWorker();
-  handleRedirectResult();
-  handleEmailLinkIfPresent();
 
   const initial = parseRoute(location.pathname);
   state.route = initial.route;
   state.slipRouteParams = initial.slipParams;
   updateSeoForRoute(initial.route, initial.slipParams);
   render();
+
+  handleRedirectResult();
+  handleEmailLinkIfPresent();
 
   attachPublicListeners();
   refreshLive(false);
@@ -1544,12 +1893,17 @@ function init() {
     state.user = user || null;
     if (user) {
       state.authError = "";
+      saveSessionBackup(user);
       await ensureUserProfile(user);
       await registerThisDevice(user);
       attachUserListeners(user);
       if (state.route === "/admin/system") refreshSystemMetrics();
     } else {
       clearUserListeners();
+      // Keep local backup only while redirect completion is still running; otherwise clear.
+      if (sessionStorage.getItem("go_auth_redirect_pending") !== "1") {
+        saveSessionBackup(null);
+      }
       state.profile = null;
       state.mySlips = [];
       state.savedAccas = [];
@@ -1563,6 +1917,11 @@ function init() {
     }
     render();
   });
+}
+
+// Check cached session metadata on load for instant status awareness while Firebase restores token.
+if (readStayLoggedIn()) {
+  loadSessionBackup();
 }
 
 init();

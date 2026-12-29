@@ -59,6 +59,7 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import java.util.Locale
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class GoldenOddsViewModel(
@@ -825,7 +826,8 @@ class GoldenOddsViewModel(
                     _pasteSlipLocalState.value = _pasteSlipLocalState.value.copy(
                         isLoading = false,
                         isRefreshing = false,
-                        errorMessage = GENERIC_SLIP_NOT_FOUND_ERROR,
+                        errorMessage = "Could not auto-read ${bookie.shortLabel} ${parsed.code} right now. Tap Retry or Open ${bookie.shortLabel}.",
+                        showManualFallback = false,
                         lastAttemptedCode = parsed.code
                     )
                 }
@@ -837,9 +839,55 @@ class GoldenOddsViewModel(
         _pasteSlipLocalState.value = _pasteSlipLocalState.value.copy(
             activeSlip = null,
             errorMessage = null,
+            showManualFallback = false,
             conversionsByBookie = emptyMap(),
             convertingToBookie = null
         )
+    }
+
+    fun toggleManualFallback(show: Boolean) {
+        _pasteSlipLocalState.value = _pasteSlipLocalState.value.copy(
+            showManualFallback = show
+        )
+    }
+
+    fun saveManualPastedSlip(
+        code: String,
+        bookmakerName: String,
+        country: String,
+        legs: List<PastedSlipLeg>,
+        totalOdds: Double,
+        stakeTzs: Long
+    ) {
+        val cleanCode = code.trim().uppercase(Locale.US).ifBlank { "MANUAL" }
+        val bookie = BOOKIES.firstOrNull {
+            it.name.equals(bookmakerName, ignoreCase = true) ||
+                it.shortLabel.equals(bookmakerName, ignoreCase = true)
+        } ?: BOOKIES.first()
+        val bKey = bookie.shortLabel.lowercase(Locale.US)
+        val safeOdds = totalOdds.coerceAtLeast(1.01)
+        val slip = PastedSlipData(
+            cacheKey = PastedSlipData.buildCacheKey(bKey, cleanCode),
+            bookmakerName = bookie.name,
+            bookmakerKey = bKey,
+            country = country.ifBlank { "tz" },
+            code = cleanCode,
+            originalUrl = bookie.buildDeepLink(cleanCode),
+            legs = legs,
+            totalOdds = safeOdds,
+            startsLabelEat = "Manual Entry",
+            isSaved = true
+        )
+        _pasteSlipLocalState.value = _pasteSlipLocalState.value.copy(
+            activeSlip = slip,
+            errorMessage = null,
+            showManualFallback = false,
+            stakeTzs = stakeTzs.coerceAtLeast(0L)
+        )
+        viewModelScope.launch {
+            repository.savePastedSlip(slip)
+            showMessage("Saved slip $cleanCode to History & Ranks!")
+        }
     }
 
     fun openSavedOrTrendingSlip(bookieName: String, code: String) {
@@ -885,14 +933,13 @@ class GoldenOddsViewModel(
     }
 
     fun saveActivePastedSlip(slip: PastedSlipData) {
-        if (currentProfile.value == null) {
-            showMessage("Sign in to save slips across your devices.")
-            navigateTo(AppScreen.ACCOUNT)
-            return
-        }
         viewModelScope.launch {
             repository.savePastedSlip(slip)
-            showMessage("Saved slip ${slip.code}")
+            if (currentProfile.value == null) {
+                showMessage("Saved ${slip.code} on this device! Sign in to sync to Leaderboard.")
+            } else {
+                showMessage("Saved ${slip.code} to My Slips & Leaderboard!")
+            }
         }
     }
 

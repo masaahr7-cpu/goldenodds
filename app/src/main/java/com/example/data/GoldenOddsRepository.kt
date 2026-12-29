@@ -760,10 +760,20 @@ class GoldenOddsRepository(
         // Track analytics append-only (non-blocking best-effort)
         runCatching { firebase.trackSlipAnalytic("view", bookmaker.name, cleanCode) }
 
+        // 0. Instant local cache for SportyBet (key: sportybet_5AP5QE)
+        val isSportyBet = bookmaker.shortLabel.equals("SportyBet", ignoreCase = true)
+        if (!forceRefresh && isSportyBet) {
+            val localCached = prefs.getCachedSportyBetSlipLocal(cleanCode)
+            if (localCached != null) {
+                return com.example.data.remote.SlipViewResponse(slip = localCached, errorMessage = null)
+            }
+        }
+
         // Check Firestore cache first so other users opening same code spend 0 credits
         if (!forceRefresh) {
             val cached = firebase.getCachedPastedSlip(cacheKey)
             if (cached != null) {
+                if (isSportyBet) runCatching { prefs.saveCachedSportyBetSlipLocal(cleanCode, cached) }
                 return com.example.data.remote.SlipViewResponse(slip = cached, errorMessage = null)
             }
         }
@@ -777,6 +787,7 @@ class GoldenOddsRepository(
             idToken = token
         )
         if (response.slip != null) {
+            if (isSportyBet) runCatching { prefs.saveCachedSportyBetSlipLocal(cleanCode, response.slip) }
             runCatching { firebase.cachePastedSlipIfAdmin(response.slip) }
             firebase.auth.currentUser?.uid?.let { uid ->
                 runCatching {

@@ -473,6 +473,7 @@ data class PasteSlipUiState(
     val isRefreshing: Boolean = false,
     val activeSlip: PastedSlipData? = null,
     val errorMessage: String? = null,
+    val showManualFallback: Boolean = false,
     val lastAttemptedCode: String = "",
     val stakeTzs: Long = 2000L,
     val convertingToBookie: String? = null,

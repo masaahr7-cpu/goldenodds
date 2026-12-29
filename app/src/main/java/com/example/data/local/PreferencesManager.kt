@@ -164,6 +164,26 @@ class PreferencesManager(private val context: Context) {
         }
     }
 
+    suspend fun saveCachedSportyBetSlipLocal(code: String, slip: PastedSlipData) {
+        val clean = code.trim().uppercase()
+        if (clean.isEmpty()) return
+        val key = stringPreferencesKey("sportybet_$clean")
+        context.dataStore.edit { prefs ->
+            prefs[key] = slip.toJson().toString()
+        }
+    }
+
+    suspend fun getCachedSportyBetSlipLocal(code: String): PastedSlipData? {
+        val clean = code.trim().uppercase()
+        if (clean.isEmpty()) return null
+        val key = stringPreferencesKey("sportybet_$clean")
+        val raw = context.dataStore.data.first()[key].orEmpty()
+        if (raw.isBlank()) return null
+        return runCatching {
+            PastedSlipData.fromJson(JSONObject(raw), fromCache = true)
+        }.getOrNull()?.takeIf { it.legs.isNotEmpty() }
+    }
+
     suspend fun removeSavedPastedSlipLocal(cacheKey: String) {
         context.dataStore.edit { prefs ->
             val current = PastedSlipData.decodeList(prefs[Keys.SAVED_PASTED_SLIPS_JSON].orEmpty())

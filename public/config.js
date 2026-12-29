@@ -2,9 +2,16 @@
 // No private API keys or third-party provider names are stored in client code.
 
 const PROD_AUTH_DOMAIN = "www.goldenodds.co.tz";
+const ALLOWED_AUTH_HOSTS = new Set([
+  "www.goldenodds.co.tz",
+  "goldenodds.co.tz",
+  "www.baru24.goldenodds.co.tz",
+  "baru24.goldenodds.co.tz",
+  "www.goldenoddz.com",
+  "goldenoddz.com"
+]);
 const resolvedAuthDomain =
-  typeof window !== "undefined" &&
-  (window.location.hostname === "www.goldenodds.co.tz" || window.location.hostname === "goldenodds.co.tz")
+  typeof window !== "undefined" && ALLOWED_AUTH_HOSTS.has(window.location.hostname.toLowerCase())
     ? window.location.hostname
     : PROD_AUTH_DOMAIN;
 
@@ -31,7 +38,7 @@ export const BOOKIES = [
     short: "SportyBet",
     initials: "SB",
     badge: "Direct Link",
-    domains: ["sportybet"],
+    domains: ["sportybet", "sporty.bet"],
     homeUrl: "https://www.sportybet.com/tz/",
     deepLink: (code, country = "tz") =>
       `https://www.sportybet.com/${country || "tz"}/?shareCode=${encodeURIComponent(code)}&c=${country || "tz"}`

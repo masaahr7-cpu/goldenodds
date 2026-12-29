@@ -432,16 +432,32 @@ export function renderPasteSlip(container, state, actions) {
         })
       ]),
       el("p", { class: "sub", text: "Paste a full booking link, WhatsApp share text, or plain code. Auto-detects your bookie across all 6 supported platforms." }),
+      el("label", { class: "sub", for: "paste-raw", style: { display: "block", fontWeight: "800", color: "#F5C542", marginTop: "8px" }, text: "Paste SportyBet Link Here" }),
       el("textarea", {
         class: "textarea",
         id: "paste-raw",
-        style: { marginTop: "8px" },
-        placeholder: "Paste link e.g. https://www.sportybet.com/?shareCode=5YDDMK&c=tz or plain code 5YDDMK",
+        style: { marginTop: "6px" },
+        inputmode: "text",
+        autocapitalize: "off",
+        autocorrect: "off",
+        spellcheck: "false",
+        enterkeyhint: "done",
+        placeholder: "https://www.sportybet.com/tz/?shareCode=5YDDMK or share link / code 5YDDMK",
         value: state.pasteRaw,
-        onInput: (e) => actions.setPasteRaw(e.target.value)
+        onInput: (e) => actions.setPasteRaw(e.target.value),
+        onFocus: (e) => setTimeout(() => e.target?.scrollIntoView?.({ block: "center", behavior: "smooth" }), 200)
       }),
+      state.extractedSlipCode
+        ? el("div", { class: "sub-item row", style: { marginBottom: "8px" } }, [
+            el("div", {}, [
+              el("div", { class: "sub", style: { margin: 0 }, text: `Detected ${state.extractedSlipBookie || activeBookie.short} Bet Code` }),
+              el("strong", { class: "gold", style: { fontSize: "15px" }, text: state.extractedSlipCode })
+            ]),
+            el("button", { class: "btn btn-outline btn-sm", text: "Copy", onClick: () => copyText(state.extractedSlipCode, `Copied ${state.extractedSlipCode}`) })
+          ])
+        : null,
       el("div", { class: "row", style: { marginBottom: "10px" } }, [
-        el("button", { class: "btn btn-outline btn-sm", text: "Paste Clipboard", onClick: actions.pasteFromClipboard }),
+        el("button", { class: "btn btn-outline btn-sm", text: "Paste", onClick: actions.pasteFromClipboard }),
         state.pasteRaw
           ? el("button", { class: "btn btn-outline btn-sm", text: "Clear", onClick: () => actions.setPasteRaw("") })
           : null
@@ -460,16 +476,187 @@ export function renderPasteSlip(container, state, actions) {
       el("button", {
         class: "btn btn-gold",
         disabled: state.pasteLoading,
-        text: state.pasteLoading ? "Loading Slip..." : "VIEW SLIP",
+        text: state.pasteLoading ? "Inasoma slip yako kutoka SportyBet... (3 sec)" : "VIEW SLIP",
         onClick: () => actions.viewPastedSlip(false)
       }),
-      state.pasteError ? el("p", { class: "red", style: { fontSize: "12px", fontWeight: "700", marginTop: "8px" }, text: state.pasteError }) : null
+      state.pasteLoading
+        ? el("p", {
+            class: "gold",
+            style: { fontSize: "12px", fontWeight: "700", marginTop: "8px", textAlign: "center" },
+            text: "Inasoma slip yako kutoka SportyBet... (3 sec)"
+          })
+        : null,
+      state.pasteError ? el("p", { class: "red", style: { fontSize: "12px", fontWeight: "700", marginTop: "8px" }, text: state.pasteError }) : null,
+      state.pasteAutoReadFailed && !state.showManualSlipFallback
+        ? el("div", { class: "row", style: { marginTop: "10px", justifyContent: "space-between", flexWrap: "wrap", gap: "8px" } }, [
+            el("button", {
+              class: "btn btn-outline btn-sm",
+              text: "Retry",
+              onClick: () => actions.viewPastedSlip(true)
+            }),
+            state.extractedSlipCode
+              ? el("button", {
+                  class: "btn btn-gold btn-sm",
+                  text: `Open ${activeBookie.short}`,
+                  onClick: () => openExternal(activeBookie.deepLink(state.extractedSlipCode, "tz"))
+                })
+              : null
+          ])
+        : null,
+      !state.showManualSlipFallback
+        ? el("div", { style: { marginTop: "10px", textAlign: "center" } }, [
+            el("button", {
+              type: "button",
+              style: {
+                background: "none",
+                border: "none",
+                color: "#9CA3AF",
+                fontSize: "11px",
+                textDecoration: "underline",
+                cursor: "pointer",
+                padding: "4px 8px"
+              },
+              text: "SportyBet blocked? Add manually",
+              onClick: () => actions.toggleManualSlipFallback(true)
+            })
+          ])
+        : null
     ])
   );
 
+  // Manual entry form — ONLY shown when user explicitly clicks "SportyBet blocked? Add manually"
+  if (state.showManualSlipFallback) {
+    const codeShown = state.manualSlipCode || state.extractedSlipCode || "";
+    const openUrl = codeShown
+      ? activeBookie.deepLink(codeShown, "tz")
+      : activeBookie.homeUrl;
+    container.appendChild(
+      el("div", { class: "card card-gold" }, [
+        el("div", { class: "row" }, [
+          el("h3", { class: "card-title gold", text: "Manual Slip Entry" }),
+          el("button", { class: "btn btn-outline btn-sm", text: "Hide", onClick: () => actions.toggleManualSlipFallback(false) })
+        ]),
+        el("p", {
+          class: "gold",
+          style: { fontSize: "12px", fontWeight: "700", marginTop: "6px", marginBottom: "10px", lineHeight: "1.45" },
+          text: codeShown
+            ? `${activeBookie.short} blocked auto-read for code ${codeShown} (${activeBookie.short} doesn't allow other apps to read slips directly). Paste your legs manually - it takes 10 sec:`
+            : `${activeBookie.short} blocked auto-read. Paste your legs manually - it takes 10 sec:`
+        }),
+        el("div", { class: "row", style: { marginBottom: "10px" } }, [
+          codeShown
+            ? el("button", {
+                class: "btn btn-outline btn-sm",
+                text: `Copy Code (${codeShown})`,
+                onClick: () => copyText(codeShown, `Code copied: ${codeShown}`)
+              })
+            : null,
+          el("button", {
+            class: "btn btn-gold btn-sm",
+            text: `Open ${activeBookie.short}`,
+            onClick: () => openExternal(openUrl)
+          })
+        ]),
+        el("label", { class: "sub", for: "manual-bet-code", text: "Bet Code" }),
+        el("input", {
+          class: "input",
+          id: "manual-bet-code",
+          type: "text",
+          autocapitalize: "characters",
+          autocorrect: "off",
+          spellcheck: "false",
+          placeholder: "e.g. 5AP5QE",
+          value: codeShown,
+          onInput: (e) => actions.setManualSlipField("manualSlipCode", e.target.value)
+        }),
+        el("label", { class: "sub", for: "manual-match", text: "Team 1 vs Team 2" }),
+        el("input", {
+          class: "input",
+          id: "manual-match",
+          type: "text",
+          placeholder: "e.g. Simba vs Yanga",
+          value: state.manualSlipMatch || "",
+          onInput: (e) => actions.setManualSlipField("manualSlipMatch", e.target.value)
+        }),
+        el("div", { class: "row" }, [
+          el("div", { style: { flex: 1.2 } }, [
+            el("label", { class: "sub", for: "manual-market", text: "Market" }),
+            el("input", {
+              class: "input",
+              id: "manual-market",
+              type: "text",
+              placeholder: "e.g. Over 2.5",
+              value: state.manualSlipMarket || "",
+              onInput: (e) => actions.setManualSlipField("manualSlipMarket", e.target.value)
+            })
+          ]),
+          el("div", { style: { flex: 0.8 } }, [
+            el("label", { class: "sub", for: "manual-leg-odds", text: "Odds per leg" }),
+            el("input", {
+              class: "input",
+              id: "manual-leg-odds",
+              type: "number",
+              inputmode: "decimal",
+              step: "0.01",
+              min: "1.01",
+              placeholder: "e.g. 1.85",
+              value: state.manualSlipLegOdds || "",
+              onInput: (e) => actions.setManualSlipField("manualSlipLegOdds", e.target.value)
+            })
+          ])
+        ]),
+        el("div", { class: "row" }, [
+          el("div", { style: { flex: 1 } }, [
+            el("label", { class: "sub", for: "manual-total-odds", text: "Total Odds" }),
+            el("input", {
+              class: "input",
+              id: "manual-total-odds",
+              type: "number",
+              inputmode: "decimal",
+              step: "0.01",
+              min: "1.01",
+              placeholder: "e.g. 12.50",
+              value: state.manualSlipOdds || "",
+              onInput: (e) => actions.setManualSlipField("manualSlipOdds", e.target.value)
+            })
+          ]),
+          el("div", { style: { flex: 1 } }, [
+            el("label", { class: "sub", for: "manual-stake", text: "Stake (TZS)" }),
+            el("input", {
+              class: "input",
+              id: "manual-stake",
+              type: "number",
+              inputmode: "numeric",
+              min: "0",
+              placeholder: "e.g. 2000",
+              value: state.manualSlipStake || state.stakeTzs || "2000",
+              onInput: (e) => actions.setManualSlipField("manualSlipStake", e.target.value)
+            })
+          ])
+        ]),
+        el("button", {
+          class: "btn btn-gold",
+          text: "Save My Slip",
+          onClick: () =>
+            actions.saveManualSlip({
+              code: document.getElementById("manual-bet-code")?.value || codeShown,
+              matchTitle: document.getElementById("manual-match")?.value || state.manualSlipMatch || "",
+              market: document.getElementById("manual-market")?.value || state.manualSlipMarket || "",
+              legOdds: document.getElementById("manual-leg-odds")?.value || state.manualSlipLegOdds || "",
+              totalOdds: document.getElementById("manual-total-odds")?.value || state.manualSlipOdds || "",
+              stakeTzs: document.getElementById("manual-stake")?.value || state.manualSlipStake || state.stakeTzs || 2000
+            })
+        })
+      ])
+    );
+  }
+
   if (state.activePastedSlip) {
     const slip = state.activePastedSlip;
-    const totalOdds = (slip.legs || []).reduce((a, l) => a * (Number(l.odds) || 1), 1);
+    const totalOdds = Number(slip.totalOdds) > 1
+      ? Number(slip.totalOdds)
+      : (slip.legs || []).reduce((a, l) => a * (Number(l.odds) || 1), 1);
+    const estReturn = Math.round((Number(state.stakeTzs) || 0) * totalOdds);
     const card = el("div", { class: "card card-gold" });
     card.appendChild(
       el("div", { class: "row" }, [
@@ -497,9 +684,43 @@ export function renderPasteSlip(container, state, actions) {
     });
 
     card.appendChild(
+      el("div", { class: "sub-item", style: { marginTop: "8px" } }, [
+        el("div", { class: "row", style: { alignItems: "center", gap: "10px" } }, [
+          el("div", { style: { flex: 1 } }, [
+            el("label", { class: "sub", for: "auto-slip-stake", text: "Stake (TZS)" }),
+            el("input", {
+              class: "input",
+              id: "auto-slip-stake",
+              type: "number",
+              inputmode: "numeric",
+              min: "0",
+              style: { marginTop: "4px", marginBottom: 0 },
+              value: state.stakeTzs || 2000,
+              onInput: (e) => {
+                const v = Math.max(0, Math.round(Number(e.target.value) || 0));
+                state.stakeTzs = v;
+                const retEl = document.getElementById("auto-slip-return");
+                if (retEl) retEl.textContent = `TZS ${Math.round(v * totalOdds).toLocaleString("en-US")}`;
+              }
+            })
+          ]),
+          el("div", { style: { textAlign: "right" } }, [
+            el("div", { class: "sub", text: "Est. Return" }),
+            el("strong", { id: "auto-slip-return", class: "green", text: `TZS ${estReturn.toLocaleString("en-US")}` })
+          ])
+        ]),
+        el("button", {
+          class: "btn btn-gold",
+          style: { marginTop: "10px", width: "100%" },
+          text: "Save Slip to My Slips + Leaderboard",
+          onClick: () => actions.savePastedSlip({ ...slip, totalOdds, stakeTzs: state.stakeTzs || 2000 })
+        })
+      ])
+    );
+
+    card.appendChild(
       el("div", { class: "row-wrap", style: { marginTop: "10px" } }, [
-        el("button", { class: "btn btn-gold btn-sm", text: "Add Legs to My Acca", onClick: () => actions.addPastedLegsToAcca(slip) }),
-        el("button", { class: "btn btn-outline btn-sm", text: "Save Slip", onClick: () => actions.savePastedSlip(slip) }),
+        el("button", { class: "btn btn-outline btn-sm", text: "Add Legs to My Acca", onClick: () => actions.addPastedLegsToAcca(slip) }),
         el("button", { class: "btn btn-outline btn-sm", text: "Download Image", onClick: () => actions.downloadPastedSlip(slip) }),
         el("button", { class: "btn btn-outline btn-sm", text: "Share WhatsApp", onClick: () => actions.sharePastedSlip(slip) }),
         el("button", {
@@ -545,19 +766,21 @@ export function renderPasteSlip(container, state, actions) {
     container.appendChild(card);
   }
 
-  // Saved Slips synced from Android/Web
-  const savedCard = el("div", { class: "card" }, [el("h3", { class: "card-title", text: `Saved Slips (${state.savedSlips.length})` })]);
-  if (state.savedSlips.length === 0) {
-    savedCard.appendChild(el("p", { class: "sub", text: state.user ? "No saved slips yet." : "Sign in to view your saved slips synced from Android." }));
+  // Saved Slips synced from Android/Web + local manual slips
+  const combinedSaved = [...(state.savedSlips || []), ...(state.localSavedSlips || []).filter((ls) => !(state.savedSlips || []).some((rs) => rs.code === ls.code))];
+  const savedCard = el("div", { class: "card" }, [el("h3", { class: "card-title", text: `Saved Slips (${combinedSaved.length})` })]);
+  if (combinedSaved.length === 0) {
+    savedCard.appendChild(el("p", { class: "sub", text: state.user ? "No saved slips yet." : "Sign in to sync saved slips from Android, or save manually above." }));
   } else {
-    state.savedSlips.forEach((s) => {
+    combinedSaved.forEach((s) => {
+      const legCount = Array.isArray(s.legs) ? s.legs.length : Number(s.legsCount || 0);
       savedCard.appendChild(
         el("div", { class: "sub-item row" }, [
           el("div", {}, [
-            el("strong", { text: `${s.bookmakerName} · ${s.code}` }),
-            el("div", { class: "sub", text: `${(s.legs || []).length} legs · ${fmtOdds(s.totalOdds)}x` })
+            el("strong", { text: `${s.bookmakerName || "SportyBet TZ"} · ${s.code}` }),
+            el("div", { class: "sub", text: `${legCount} legs · ${fmtOdds(s.totalOdds)}x${s.localOnly ? " · Saved on this device" : ""}` })
           ]),
-          el("button", { class: "btn btn-gold btn-sm", text: "View", onClick: () => actions.openSavedSlip(s.bookmakerName, s.code) })
+          el("button", { class: "btn btn-gold btn-sm", text: "View", onClick: () => actions.openSavedSlip(s.bookmakerName || "SportyBet TZ", s.code) })
         ])
       );
     });
@@ -856,9 +1079,15 @@ export function renderAccount(container, state, actions) {
       ))
     );
     authCard.appendChild(
-      el("label", { class: "row-wrap sub", style: { marginBottom: "10px", cursor: "pointer" } }, [
+      el("label", { class: "row-wrap sub", style: { marginBottom: "6px", cursor: "pointer" } }, [
         el("input", { type: "checkbox", checked: state.ageOk, onChange: (e) => actions.setAgeOk(e.target.checked) }),
         "I confirm I am 18 years or older"
+      ])
+    );
+    authCard.appendChild(
+      el("label", { class: "row-wrap sub", style: { marginBottom: "10px", cursor: "pointer" } }, [
+        el("input", { type: "checkbox", checked: state.stayLoggedIn !== false, onChange: (e) => actions.setStayLoggedIn(e.target.checked) }),
+        "Stay Logged In"
       ])
     );
     if (state.authError) authCard.appendChild(el("p", { class: "red", style: { fontSize: "12px", fontWeight: "700" }, text: state.authError }));
@@ -887,7 +1116,12 @@ export function renderAccount(container, state, actions) {
     }
 
     authCard.appendChild(el("div", { style: { borderTop: "1px solid #222", marginTop: "14px", paddingTop: "12px" } }, [
-      el("button", { class: "btn btn-outline", text: "Continue with Google", onClick: actions.googleLogin })
+      el("button", {
+        class: "btn btn-outline",
+        disabled: Boolean(state.googleLoading),
+        text: state.googleLoading ? "Redirecting to Google..." : "Continue with Google",
+        onClick: actions.googleLogin
+      })
     ]));
     container.appendChild(authCard);
     return;

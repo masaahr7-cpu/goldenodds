@@ -128,6 +128,8 @@ fun PasteSlipScreen(
     onStakeChange: (Long) -> Unit,
     onAddLegsToAcca: (PastedSlipData) -> Unit,
     onSaveSlip: (PastedSlipData) -> Unit,
+    onSaveManualSlip: (code: String, bookmakerName: String, country: String, legs: List<PastedSlipLeg>, totalOdds: Double, stakeTzs: Long) -> Unit = { _, _, _, _, _, _ -> },
+    onToggleManualFallback: (Boolean) -> Unit = {},
     onToggleFollowSlip: (PastedSlipData) -> Unit,
     onShareSlipLink: (PastedSlipData) -> Unit,
     onShareSlipImage: (PastedSlipData, Long) -> Unit,
@@ -231,41 +233,34 @@ fun PasteSlipScreen(
                 )
             }
 
-            // White-Label Error Banner (preserves code + Open Bookie fallback)
-            if (!state.errorMessage.isNullOrBlank()) {
+            // Auto-read failed notice (compact — manual form stays hidden unless user taps small link)
+            if (!state.showManualFallback && !state.errorMessage.isNullOrBlank()) {
                 item {
                     val codeShown = state.lastAttemptedCode.ifBlank { state.parsedInput?.code.orEmpty() }
+                    val countryShown = state.parsedInput?.country ?: "tz"
+                    val openLink = if (codeShown.isNotBlank()) {
+                        val base = selectedBookieInfo.buildDeepLink(codeShown)
+                        if (selectedBookieInfo.supportsDirectShareLink && !base.contains("c=")) {
+                            "$base&c=$countryShown"
+                        } else base
+                    } else selectedBookieInfo.url
                     Surface(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .border(1.dp, GoRed.copy(alpha = 0.6f), RoundedCornerShape(14.dp)),
-                        color = Color(0xFF1F0C0C),
-                        shape = RoundedCornerShape(14.dp)
+                            .border(1.dp, GoGoldBorder, RoundedCornerShape(12.dp)),
+                        color = GoCard,
+                        shape = RoundedCornerShape(12.dp)
                     ) {
                         Column(
-                            modifier = Modifier.padding(14.dp),
+                            modifier = Modifier.padding(12.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Icon(Icons.Filled.ErrorOutline, contentDescription = null, tint = GoRed, modifier = Modifier.size(20.dp))
-                                Text(
-                                    text = state.errorMessage,
-                                    color = GoWhite,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 14.sp
-                                )
-                            }
-                            if (codeShown.isNotBlank()) {
-                                Text(
-                                    text = "Code: ${selectedBookieInfo.shortLabel} · $codeShown",
-                                    color = GoGold,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 12.sp
-                                )
-                            }
+                            Text(
+                                text = state.errorMessage,
+                                color = GoGold,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 OutlinedButton(
                                     onClick = onViewSlip,
@@ -277,20 +272,324 @@ fun PasteSlipScreen(
                                     Text("Retry", color = GoGold, fontWeight = FontWeight.Bold)
                                 }
                                 Button(
-                                    onClick = {
-                                        if (codeShown.isNotBlank()) {
-                                            onCopyText("${selectedBookieInfo.name} Code", codeShown)
-                                        }
-                                        val link = if (codeShown.isNotBlank()) {
-                                            selectedBookieInfo.buildDeepLink(codeShown)
-                                        } else selectedBookieInfo.url
-                                        onOpenUrl(selectedBookieInfo.name, link)
-                                    },
+                                    onClick = { onOpenUrl(openLink, selectedBookieInfo.name) },
                                     modifier = Modifier.weight(1f).height(48.dp),
                                     shape = RoundedCornerShape(10.dp),
                                     colors = ButtonDefaults.buttonColors(containerColor = GoGold, contentColor = GoBlack)
                                 ) {
                                     Text("Open ${selectedBookieInfo.shortLabel}", fontWeight = FontWeight.Black)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Small toggle link for manual entry — NOT shown as default screen
+            if (!state.showManualFallback) {
+                item {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .minimumInteractiveComponentSize()
+                            .clickable { onToggleManualFallback(true) }
+                            .padding(vertical = 4.dp)
+                            .testTag("toggle_manual_slip_link"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "SportyBet blocked? Add manually",
+                            color = GoMuted,
+                            fontSize = 11.sp,
+                            textDecoration = androidx.compose.ui.text.style.TextDecoration.Underline
+                        )
+                    }
+                }
+            }
+
+            // Manual entry form — ONLY shown after tapping "SportyBet blocked? Add manually"
+            if (state.showManualFallback) {
+                item {
+                    val codeShown = state.lastAttemptedCode.ifBlank { state.parsedInput?.code.orEmpty() }
+                    val countryShown = state.parsedInput?.country ?: "tz"
+                    val openLink = if (codeShown.isNotBlank()) {
+                        val base = selectedBookieInfo.buildDeepLink(codeShown)
+                        if (selectedBookieInfo.supportsDirectShareLink && !base.contains("c=")) {
+                            "$base&c=$countryShown"
+                        } else base
+                    } else selectedBookieInfo.url
+
+                    var matchInput by remember(codeShown) { mutableStateOf("") }
+                    var marketInput by remember(codeShown) { mutableStateOf("") }
+                    var legOddsInput by remember(codeShown) { mutableStateOf("") }
+                    var totalOddsInput by remember(codeShown) { mutableStateOf("") }
+                    var manualStakeInput by remember(codeShown) { mutableStateOf(state.stakeTzs.toString()) }
+                    var manualLegs by remember(codeShown) { mutableStateOf<List<PastedSlipLeg>>(emptyList()) }
+
+                    val fieldColors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = GoGold,
+                        unfocusedBorderColor = GoGoldBorder,
+                        focusedTextColor = GoWhite,
+                        unfocusedTextColor = GoWhite,
+                        focusedContainerColor = GoCardInner,
+                        unfocusedContainerColor = GoCardInner,
+                        cursorColor = GoGold,
+                        focusedLabelColor = GoGold,
+                        unfocusedLabelColor = GoMuted
+                    )
+
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.5.dp, GoGold, RoundedCornerShape(14.dp))
+                            .testTag("sportybet_manual_fallback_card"),
+                        color = GoGoldTintBg,
+                        shape = RoundedCornerShape(14.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.Top,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    Icons.Filled.ErrorOutline,
+                                    contentDescription = null,
+                                    tint = GoGold,
+                                    modifier = Modifier.size(20.dp).padding(top = 2.dp)
+                                )
+                                Text(
+                                    text = if (codeShown.isNotBlank()) {
+                                        "${selectedBookieInfo.shortLabel} blocked auto-read for code $codeShown (${selectedBookieInfo.shortLabel} doesn't allow other apps to read slips directly). Paste your legs manually - it takes 10 sec:"
+                                    } else {
+                                        "${selectedBookieInfo.shortLabel} blocked auto-read. Paste your legs manually - it takes 10 sec:"
+                                    },
+                                    color = GoGold,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.sp,
+                                    lineHeight = 18.sp
+                                )
+                            }
+
+                            if (codeShown.isNotBlank()) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            onCopyText("${selectedBookieInfo.name} Code", codeShown)
+                                            onShowMessage("Code copied: $codeShown")
+                                        },
+                                        modifier = Modifier.weight(1f).height(48.dp).testTag("copy_code_button"),
+                                        shape = RoundedCornerShape(10.dp),
+                                        border = ButtonDefaults.outlinedButtonBorder(enabled = true)
+                                            .copy(brush = SolidColor(GoGoldBorder))
+                                    ) {
+                                        Icon(Icons.Filled.ContentCopy, contentDescription = null, tint = GoGold, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Copy Code ($codeShown)", color = GoGold, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                    Button(
+                                        onClick = {
+                                            onCopyText("${selectedBookieInfo.name} Code", codeShown)
+                                            onOpenUrl(openLink, selectedBookieInfo.name)
+                                        },
+                                        modifier = Modifier.weight(1f).height(48.dp).testTag("open_bookie_fallback_button"),
+                                        shape = RoundedCornerShape(10.dp),
+                                        colors = ButtonDefaults.buttonColors(containerColor = GoGold, contentColor = GoBlack)
+                                    ) {
+                                        Text("Open ${selectedBookieInfo.shortLabel}", fontWeight = FontWeight.Black, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                }
+                            }
+
+                            OutlinedTextField(
+                                value = matchInput,
+                                onValueChange = { matchInput = it },
+                                label = { Text("Team 1 vs Team 2") },
+                                singleLine = true,
+                                colors = fieldColors,
+                                modifier = Modifier.fillMaxWidth().testTag("manual_match_input"),
+                                shape = RoundedCornerShape(10.dp)
+                            )
+
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedTextField(
+                                    value = marketInput,
+                                    onValueChange = { marketInput = it },
+                                    label = { Text("Market (e.g. Over 2.5)") },
+                                    singleLine = true,
+                                    colors = fieldColors,
+                                    modifier = Modifier.weight(1.2f).testTag("manual_market_input"),
+                                    shape = RoundedCornerShape(10.dp)
+                                )
+                                OutlinedTextField(
+                                    value = legOddsInput,
+                                    onValueChange = { legOddsInput = it },
+                                    label = { Text("Odds per leg") },
+                                    singleLine = true,
+                                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                    colors = fieldColors,
+                                    modifier = Modifier.weight(0.8f).testTag("manual_leg_odds_input"),
+                                    shape = RoundedCornerShape(10.dp)
+                                )
+                            }
+
+                            OutlinedButton(
+                                onClick = {
+                                    val m = matchInput.trim()
+                                    val o = legOddsInput.trim().toDoubleOrNull() ?: 0.0
+                                    if (m.isBlank() || o < 1.01) {
+                                        onShowMessage("Enter Team 1 vs Team 2 and valid Odds (e.g. 1.85).")
+                                    } else {
+                                        val parts = m.split(Regex("\\s+vs\\s+", RegexOption.IGNORE_CASE), limit = 2)
+                                        val leg = PastedSlipLeg(
+                                            index = manualLegs.size + 1,
+                                            matchTitle = m,
+                                            homeTeam = parts.getOrNull(0).orEmpty().trim(),
+                                            awayTeam = parts.getOrNull(1).orEmpty().trim(),
+                                            league = selectedBookieInfo.name,
+                                            market = marketInput.trim().ifBlank { "1X2" },
+                                            pick = marketInput.trim().ifBlank { "Pick" },
+                                            odds = o
+                                        )
+                                        manualLegs = manualLegs + leg
+                                        val prod = manualLegs.fold(1.0) { acc, l -> acc * l.odds }
+                                        totalOddsInput = "%.2f".format(prod)
+                                        matchInput = ""
+                                        marketInput = ""
+                                        legOddsInput = ""
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth().height(48.dp),
+                                shape = RoundedCornerShape(10.dp),
+                                border = ButtonDefaults.outlinedButtonBorder(enabled = true)
+                                    .copy(brush = SolidColor(GoGoldBorder))
+                            ) {
+                                Icon(Icons.Filled.Add, contentDescription = null, tint = GoGold, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Add Leg (${manualLegs.size})", color = GoGold, fontWeight = FontWeight.Bold)
+                            }
+
+                            if (manualLegs.isNotEmpty()) {
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    manualLegs.forEachIndexed { idx, l ->
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .background(GoCardInner, RoundedCornerShape(8.dp))
+                                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = "${idx + 1}. ${l.matchTitle} · ${l.market}",
+                                                color = GoWhite,
+                                                fontSize = 12.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            Text(
+                                                text = "%.2f".format(l.odds),
+                                                color = GoGold,
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 12.sp
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedTextField(
+                                    value = totalOddsInput,
+                                    onValueChange = { totalOddsInput = it },
+                                    label = { Text("Total Odds") },
+                                    singleLine = true,
+                                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                    colors = fieldColors,
+                                    modifier = Modifier.weight(1f).testTag("manual_total_odds_input"),
+                                    shape = RoundedCornerShape(10.dp)
+                                )
+                                OutlinedTextField(
+                                    value = manualStakeInput,
+                                    onValueChange = { manualStakeInput = it.filter { c -> c.isDigit() } },
+                                    label = { Text("Stake (TZS)") },
+                                    singleLine = true,
+                                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = KeyboardType.Number),
+                                    colors = fieldColors,
+                                    modifier = Modifier.weight(1f).testTag("manual_stake_input"),
+                                    shape = RoundedCornerShape(10.dp)
+                                )
+                            }
+
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(
+                                    onClick = onViewSlip,
+                                    modifier = Modifier.weight(0.7f).height(48.dp),
+                                    shape = RoundedCornerShape(10.dp),
+                                    border = ButtonDefaults.outlinedButtonBorder(enabled = true)
+                                        .copy(brush = SolidColor(GoGoldBorder))
+                                ) {
+                                    Text("Retry", color = GoGold, fontWeight = FontWeight.Bold)
+                                }
+                                Button(
+                                    onClick = {
+                                        val finalLegs = manualLegs.toMutableList()
+                                        val pendingMatch = matchInput.trim()
+                                        val pendingOdds = legOddsInput.trim().toDoubleOrNull()
+                                        if (pendingMatch.isNotBlank() && pendingOdds != null && pendingOdds >= 1.01) {
+                                            val parts = pendingMatch.split(Regex("\\s+vs\\s+", RegexOption.IGNORE_CASE), limit = 2)
+                                            finalLegs.add(
+                                                PastedSlipLeg(
+                                                    index = finalLegs.size + 1,
+                                                    matchTitle = pendingMatch,
+                                                    homeTeam = parts.getOrNull(0).orEmpty().trim(),
+                                                    awayTeam = parts.getOrNull(1).orEmpty().trim(),
+                                                    league = selectedBookieInfo.name,
+                                                    market = marketInput.trim().ifBlank { "1X2" },
+                                                    pick = marketInput.trim().ifBlank { "Pick" },
+                                                    odds = pendingOdds
+                                                )
+                                            )
+                                        }
+                                        val parsedTotal = totalOddsInput.trim().toDoubleOrNull()
+                                            ?: if (finalLegs.isNotEmpty()) finalLegs.fold(1.0) { a, l -> a * l.odds } else 0.0
+                                        if (parsedTotal < 1.01) {
+                                            onShowMessage("Enter Total Odds or at least one leg with odds.")
+                                            return@Button
+                                        }
+                                        val legsToSave = if (finalLegs.isNotEmpty()) finalLegs else listOf(
+                                            PastedSlipLeg(
+                                                index = 1,
+                                                matchTitle = if (codeShown.isNotBlank()) "${selectedBookieInfo.shortLabel} Slip $codeShown" else "Manual Slip",
+                                                homeTeam = selectedBookieInfo.shortLabel,
+                                                awayTeam = codeShown.ifBlank { "Slip" },
+                                                league = selectedBookieInfo.name,
+                                                market = marketInput.trim().ifBlank { "Bet Code" },
+                                                pick = codeShown.ifBlank { "Manual" },
+                                                odds = parsedTotal
+                                            )
+                                        )
+                                        onSaveManualSlip(
+                                            codeShown.ifBlank { "MANUAL" },
+                                            selectedBookieInfo.name,
+                                            countryShown,
+                                            legsToSave,
+                                            parsedTotal,
+                                            manualStakeInput.toLongOrNull() ?: state.stakeTzs
+                                        )
+                                    },
+                                    modifier = Modifier.weight(1.3f).height(48.dp).testTag("save_manual_slip_button"),
+                                    shape = RoundedCornerShape(10.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = GoGold, contentColor = GoBlack)
+                                ) {
+                                    Text("Save My Slip", fontWeight = FontWeight.Black)
                                 }
                             }
                         }
@@ -315,8 +614,8 @@ fun PasteSlipScreen(
                         ) {
                             CircularProgressIndicator(color = GoGold, modifier = Modifier.size(22.dp), strokeWidth = 2.5.dp)
                             Column {
-                                Text("Loading GOLDENODDS Slip...", color = GoWhite, fontWeight = FontWeight.Bold)
-                                Text("Fetching selections & live status", color = GoMuted, fontSize = 12.sp)
+                                Text("Inasoma slip yako kutoka SportyBet... (3 sec)", color = GoGold, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                Text("Fetching games, odds & live status", color = GoMuted, fontSize = 12.sp)
                             }
                         }
                     }
@@ -405,6 +704,70 @@ fun PasteSlipScreen(
                     }
                 }
 
+                // Editable Stake + Save Slip to My Slips + Leaderboard
+                item {
+                    val retTzs = (state.stakeTzs * activeSlip.totalOdds).toLong()
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, GoGoldBorder, RoundedCornerShape(14.dp)),
+                        color = GoCard,
+                        shape = RoundedCornerShape(14.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                OutlinedTextField(
+                                    value = stakeText,
+                                    onValueChange = { raw ->
+                                        val digits = raw.filter { it.isDigit() }
+                                        stakeText = digits
+                                        onStakeChange(digits.toLongOrNull() ?: 0L)
+                                    },
+                                    label = { Text("Stake (TZS)") },
+                                    singleLine = true,
+                                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = KeyboardType.Number),
+                                    colors = OutlinedTextFieldDefaults.colors(
+                                        focusedBorderColor = GoGold,
+                                        unfocusedBorderColor = GoGoldBorder,
+                                        focusedTextColor = GoWhite,
+                                        unfocusedTextColor = GoWhite,
+                                        focusedContainerColor = GoCardInner,
+                                        unfocusedContainerColor = GoCardInner,
+                                        focusedLabelColor = GoGold,
+                                        unfocusedLabelColor = GoMuted
+                                    ),
+                                    modifier = Modifier.weight(1f).testTag("auto_slip_stake_input"),
+                                    shape = RoundedCornerShape(10.dp)
+                                )
+                                Column(horizontalAlignment = Alignment.End) {
+                                    Text("Est. Return", color = GoMuted, fontSize = 11.sp)
+                                    Text(
+                                        text = "TZS ${"%,d".format(retTzs)}",
+                                        color = GoGreen,
+                                        fontWeight = FontWeight.Black,
+                                        fontSize = 14.sp
+                                    )
+                                }
+                            }
+                            Button(
+                                onClick = { onSaveSlip(activeSlip) },
+                                modifier = Modifier.fillMaxWidth().height(48.dp).testTag("save_auto_slip_leaderboard_button"),
+                                shape = RoundedCornerShape(10.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = GoGold, contentColor = GoBlack)
+                            ) {
+                                Text("Save Slip to My Slips + Leaderboard", fontWeight = FontWeight.Black)
+                            }
+                        }
+                    }
+                }
+
                 // BET WITH (Convert to Bookie User Wants)
                 item {
                     BetWithConvertSection(
@@ -425,7 +788,7 @@ fun PasteSlipScreen(
                             val code = conv.convertedCode ?: return@BetWithConvertSection
                             onCopyText("${target.name} Code", code)
                             if (target.supportsDirectShareLink) {
-                                onOpenUrl(target.name, conv.deepLink ?: target.buildDeepLink(code))
+                                onOpenUrl(conv.deepLink ?: target.buildDeepLink(code), target.name)
                             } else {
                                 pasteInstructionPopup = target to code
                             }
