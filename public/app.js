@@ -308,11 +308,11 @@ async function syncFirebaseProfileAndLeaderboard(fbUser, methodOverride = "") {
         updatedAt: nowIso
       };
     }
-    await setDoc(pRef, { ...profileData, isOnline: true, lastActive: serverTimestamp() }, { merge: true });
+    await setDoc(pRef, { ...profileData, isOnline: true, lastSeen: Date.now(), lastActive: serverTimestamp() }, { merge: true });
     console.log("Firestore write success: profiles/" + uid);
   } catch (error) {
     console.error("Firestore write failed: " + (error?.message || error));
-    showToast("Failed to save - Check internet / Firestore Rules");
+    showToast("Failed to go online: " + (error?.message || error) + " Check Firestore Rules");
   }
 
   try {
@@ -345,19 +345,87 @@ async function syncFirebaseProfileAndLeaderboard(fbUser, methodOverride = "") {
   return profileData;
 }
 
-async function updatePresence(isOnline) {
+async function sendNotification(toUid, title, body, type = "info") {
+  if (!db || !fbAuth?.currentUser || !toUid) return;
+  try {
+    await addDoc(collection(db, "notifications", String(toUid), "items"), {
+      title: String(title || "GOLDENODDS").slice(0, 140),
+      body: String(body || "").slice(0, 400),
+      type: String(type || "info").slice(0, 40),
+      read: false,
+      createdAt: serverTimestamp(),
+      createdAtMs: Date.now()
+    });
+  } catch (error) {
+    console.error("sendNotification failed: " + (error?.message || error));
+  }
+}
+
+async function notifyOnlineFriends(title, body, type = "info") {
+  if (!db || !fbAuth?.currentUser) return;
+  const myUid = fbAuth.currentUser.uid;
+  const now = Date.now();
+  const targets = (state.onlineProfiles || [])
+    .filter((p) => {
+      const uid = p.uid || p.id;
+      const seen = Number(p.lastSeen) || p.lastActive?.toMillis?.() || 0;
+      return uid && uid !== myUid && p.isOnline !== false && now - seen < 300000;
+    })
+    .slice(0, 15);
+  await Promise.allSettled(targets.map((p) => sendNotification(p.uid || p.id, title, body, type)));
+}
+
+let presenceErrorShown = false;
+let onlineNotifSentForUid = "";
+
+async function updatePresence(isOnline, notifyPeers = false) {
   const fbUser = fbAuth?.currentUser;
   if (!db || !fbUser?.uid) return;
   const uid = fbUser.uid;
   const onlineFlag = Boolean(isOnline);
+  const nowMs = Date.now();
+  const uname = cleanLeaderboardUsername(state.profile?.username || state.profile?.name || deriveAuthUsername(fbUser)) || deriveAuthUsername(fbUser);
+  const photoURL = cleanPhotoUrl(state.profile?.photoURL || fbUser.photoURL || "");
   try {
+    const payload = {
+      uid,
+      username: uname,
+      email: fbUser.email || "",
+      photoURL,
+      isOnline: onlineFlag,
+      lastSeen: nowMs,
+      lastActive: serverTimestamp()
+    };
     await Promise.all([
-      setDoc(doc(db, "profiles", uid), { isOnline: onlineFlag, lastActive: serverTimestamp() }, { merge: true }),
+      setDoc(doc(db, "profiles", uid), payload, { merge: true }),
       setDoc(doc(db, "leaderboard", uid), { isOnline: onlineFlag, lastActive: serverTimestamp() }, { merge: true })
     ]);
+    presenceErrorShown = false;
+    if (onlineFlag && notifyPeers && onlineNotifSentForUid !== uid) {
+      onlineNotifSentForUid = uid;
+      notifyOnlineFriends(`${uname} is online 🟢`, "Tap Home or Ranks to see live slips together.", "presence");
+    }
   } catch (error) {
     console.error("Presence update failed: " + (error?.message || error));
+    if (!presenceErrorShown) {
+      presenceErrorShown = true;
+      showToast("Failed to go online: " + (error?.message || error) + " Check Firestore Rules");
+    }
   }
+}
+
+function requestBrowserNotifPermission() {
+  try {
+    if (typeof Notification === "undefined" || Notification.permission !== "default") return;
+    Notification.requestPermission()
+      .then((perm) => {
+        if (perm === "granted" && db && fbAuth?.currentUser?.uid) {
+          console.log("Notification permission granted");
+          setDoc(doc(db, "profiles", fbAuth.currentUser.uid), { fcmToken: `web-perm:${perm}` }, { merge: true }).catch(() => {});
+        }
+      })
+      .catch(() => {});
+  } catch {}
 }
 
 async function syncUserProgressToFirestore({ addPoints = 0, addWins = 0, addSlips = 0, photoBase64 = "" } = {}) {
@@ -492,6 +560,8 @@ async function applyFirebaseUserToState(fbUser, methodOverride = "", redirectToH
     render();
   }
   fetchGlobalLeaderboard();
+  requestBrowserNotifPermission();
+  updatePresence(true, true);
 
   if (redirectToHome && (state.route === "/account" || state.route === "/login")) {
     go("/", true);
@@ -1166,6 +1236,9 @@ const state = {
   leaderboardLoading: true,
   leaderboardError: "",
   notifications: [],
+  userNotifications: [],
+  communityPosts: [],
+  debugSyncResult: null,
   trendingSlips: [],
   manualFixtures: [],
   liveApiMatches: [],
@@ -1422,6 +1495,20 @@ async function ensureAndSettleGoldenAiSlip() {
       }
     }
   }
+  if (active && canWriteCloud) {
+    try {
+      const notifFlag = `go_ai_notif_${dateKey}`;
+      if (!localStorage.getItem(notifFlag)) {
+        localStorage.setItem(notifFlag, "1");
+        sendNotification(
+          fbAuth.currentUser.uid,
+          "Golden AI Slip is ready 🤖",
+          `${(active.matches || []).length} safe picks today · ${fmtOdds(active.totalOdds)}x`,
+          "aiSlip"
+        );
+      }
+    } catch {}
+  }
 
   // Ensure Golden AI bot entry exists in global leaderboard so it competes visibly with users
   if (canWriteCloud && !(state.leaderboard || []).some(isAiLeaderboardEntry)) {
@@ -1618,14 +1705,31 @@ function attachUserListeners(user) {
     }, () => {})
   );
 
-  // Saved Accas
+  // Cloud-saved Accas (collection 'accas', owner-scoped — survives refresh & cross-device)
   userUnsubs.push(
-    onSnapshot(query(collection(db, "my_accas"), where("userId", "==", user.uid)), (snap) => {
+    onSnapshot(query(collection(db, "accas"), where("uid", "==", user.uid)), (snap) => {
       state.savedAccas = snap.docs
         .map((d) => ({ id: d.id, ...d.data() }))
-        .sort((a, b) => (b.createdAt?.toMillis?.() || 0) - (a.createdAt?.toMillis?.() || 0));
+        .sort((a, b) => (b.createdAt?.toMillis?.() || Number(b.createdAtMs) || 0) - (a.createdAt?.toMillis?.() || Number(a.createdAtMs) || 0));
       render();
-    }, () => {})
+    }, (error) => {
+      console.error("Firestore accas listener failed: " + (error?.message || error));
+    })
+  );
+
+  // Per-user in-app notifications inbox (notifications/{uid}/items)
+  userUnsubs.push(
+    onSnapshot(
+      query(collection(db, "notifications", user.uid, "items"), orderBy("createdAt", "desc"), limit(40)),
+      (snap) => {
+        state.userNotifications = snap.docs.map((d) => ({ id: d.id, inbox: true, ...d.data() }));
+        updateHeaderAndNav();
+        if (state.modal === "notifications") renderModal();
+      },
+      (error) => {
+        console.error("Firestore notifications listener failed: " + (error?.message || error));
+      }
+    )
   );
 
   // Published Slips
@@ -1748,11 +1852,30 @@ function attachPublicListeners() {
   onSnapshot(
     collection(db, "profiles"),
     (snap) => {
-      state.onlineProfiles = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+      const allProfiles = snap.docs.map((d) => ({ id: d.id, uid: d.id, ...d.data() }));
+      state.onlineProfiles = allProfiles;
+      const now = Date.now();
+      const onlineCount = allProfiles.filter((p) => {
+        const seen = Number(p.lastSeen) || p.lastActive?.toMillis?.() || 0;
+        return p.isOnline !== false && seen > 0 && now - seen < 300000;
+      }).length;
+      console.log("ONLINE:", onlineCount);
       if (state.route === "/" || state.route === "/ranks") render();
     },
     (error) => {
       console.error("Firestore profiles listener failed: " + (error?.message || error));
+    }
+  );
+
+  // Real-time Community Posts listener (accas + wonSlips)
+  onSnapshot(
+    query(collection(db, "communityPosts"), orderBy("createdAt", "desc"), limit(50)),
+    (snap) => {
+      state.communityPosts = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+      if (state.route === "/community") render();
+    },
+    (error) => {
+      console.error("Firestore communityPosts listener failed: " + (error?.message || error));
     }
   );
 
@@ -2171,16 +2294,31 @@ const actions = {
     }
     try {
       await setDoc(doc(db, "wonSlips", slipId), newSlip);
-      console.log("Firestore write success: wonSlips/" + slipId);
+      await addDoc(collection(db, "communityPosts"), {
+        uid: fbAuth.currentUser.uid,
+        username: newSlip.username,
+        photoURL: cleanPhotoUrl(state.profile?.photoURL || fbAuth.currentUser.photoURL || ""),
+        type: "wonSlip",
+        matches: newSlip.matches ? [newSlip.matches] : [],
+        totalOdds: stake > 0 ? Number((wonAmount / stake).toFixed(2)) : 0,
+        stake,
+        wonAmount,
+        imageUrl: newSlip.imageBase64 || "",
+        caption: newSlip.caption || `${newSlip.bookmaker} Won Slip`,
+        likes: [],
+        createdAt: serverTimestamp()
+      });
+      notifyOnlineFriends(`${newSlip.username} shared a Won Slip 🏆`, `Won ${fmtTzs(wonAmount)} on ${newSlip.bookmaker}!`, "wonSlip");
+      console.log("Firestore write success: wonSlips/" + slipId + " & communityPosts");
       state.wonSlipUploading = false;
       state.showShareWonForm = false;
       state.wonSlipDraft = { bookmaker: "SportyBet", stake: "", wonAmount: "", matches: "", caption: "", imageBase64: "" };
-      showToast("Won slip posted to Community!");
+      showToast("Won slip posted to Community! ✅");
       render();
     } catch (error) {
       state.wonSlipUploading = false;
       console.error("Firestore write failed (wonSlips): " + (error?.message || error));
-      showToast("Failed to save - Check internet / Firestore Rules");
+      showToast("Publish Failed: " + (error?.message || error));
       render();
     }
   },
@@ -2192,14 +2330,41 @@ const actions = {
     const myUid = fbAuth.currentUser.uid;
     const curLiked = Array.isArray(slip.likedBy) ? [...slip.likedBy] : [];
     const idx = curLiked.indexOf(myUid);
+    const addedLike = idx < 0;
     if (idx >= 0) curLiked.splice(idx, 1);
     else curLiked.push(myUid);
     try {
       await setDoc(doc(db, "wonSlips", slip.id), { likedBy: curLiked, likes: curLiked.length }, { merge: true });
+      if (addedLike && slip.uid && slip.uid !== myUid) {
+        const liker = state.profile?.username || state.user.displayName || "A friend";
+        sendNotification(slip.uid, `${liker} liked your slip ❤️`, `Your ${slip.bookmaker || ""} won slip got a like.`, "like");
+      }
       console.log("Firestore write success (like): wonSlips/" + slip.id);
     } catch (error) {
       console.error("Firestore write failed (like): " + (error?.message || error));
-      showToast("Failed to save - Check internet / Firestore Rules");
+      showToast("Failed to save: " + (error?.message || error));
+    }
+  },
+  async toggleLikeCommunityPost(post) {
+    if (!state.user || !fbAuth?.currentUser || !db) {
+      showToast("Sign in with Google or Phone OTP to like posts.");
+      return;
+    }
+    const myUid = fbAuth.currentUser.uid;
+    const curLikes = Array.isArray(post.likes) ? [...post.likes] : [];
+    const idx = curLikes.indexOf(myUid);
+    const addedLike = idx < 0;
+    if (idx >= 0) curLikes.splice(idx, 1);
+    else curLikes.push(myUid);
+    try {
+      await setDoc(doc(db, "communityPosts", post.id), { likes: curLikes }, { merge: true });
+      if (addedLike && post.uid && post.uid !== myUid) {
+        const liker = state.profile?.username || state.user.displayName || "A friend";
+        sendNotification(post.uid, `${liker} liked your slip ❤️`, `${post.caption || "Your community post"} got a like.`, "like");
+      }
+    } catch (error) {
+      console.error("Firestore like failed (communityPosts): " + (error?.message || error));
+      showToast("Like Failed: " + (error?.message || error));
     }
   },
   toggleWonComments(slipId) {
@@ -2350,27 +2515,41 @@ const actions = {
     }
   },
   async saveAcca() {
-    if (!state.user) {
-      showToast("Sign in to save your accumulator.");
+    if (!state.user || !fbAuth?.currentUser || !db) {
+      showToast("Sign in with Google or Phone OTP to save your Acca.");
       return go("/account");
     }
-    if (state.legs.length === 0) return;
-    const totalOdds = state.legs.reduce((a, l) => a * (Number(l.odds) || 1), 1);
+    if (state.legs.length === 0) {
+      showToast("Add at least 1 match to save your Acca.");
+      return;
+    }
+    const uid = fbAuth.currentUser.uid;
+    const username = state.profile?.username || state.profile?.name || state.user.displayName || "Member";
+    const photoURL = cleanPhotoUrl(state.profile?.photoURL || fbAuth.currentUser.photoURL || "");
+    const totalOdds = Number(state.legs.reduce((a, l) => a * (Number(l.odds) || 1), 1).toFixed(2));
     const title = `My Acca (${state.legs.length} legs)`;
     try {
-      await addDoc(collection(db, "my_accas"), {
-        userId: state.user.uid,
+      await addDoc(collection(db, "accas"), {
+        uid,
+        username,
+        photoURL,
         title,
+        matches: state.legs,
         legs: state.legs,
-        stakeTzs: state.stakeTzs,
+        stakeTzs: Number(state.stakeTzs) || 2000,
         totalOdds,
         bookmaker: state.defaultBookie,
+        status: "pending",
+        likes: 0,
         createdAt: serverTimestamp()
       });
+      await setDoc(doc(db, "profiles", uid), { lastAccaAt: Date.now() }, { merge: true });
       logHistory("save_acca", `Saved ${title}`, `${fmtOdds(totalOdds)}x`);
-      showToast("Acca saved & synced with Android!");
-    } catch {
-      showToast("Could not save acca.");
+      showToast("Acca Saved ✅");
+      console.log("Firestore write success: accas (saved)");
+    } catch (error) {
+      console.error("Firestore saveAcca failed: " + (error?.message || error));
+      showToast("Save Failed: " + (error?.message || error));
     }
   },
   shareAcca() {
@@ -2386,7 +2565,7 @@ const actions = {
     openExternal("https://wa.me/?text=" + encodeURIComponent(lines.join("\n")));
   },
   loadSavedAcca(acca) {
-    state.legs = Array.isArray(acca.legs) ? acca.legs : [];
+    state.legs = Array.isArray(acca.matches) ? acca.matches : (Array.isArray(acca.legs) ? acca.legs : []);
     state.stakeTzs = Number(acca.stakeTzs) || 2000;
     if (acca.bookmaker) state.defaultBookie = acca.bookmaker;
     pushActiveAccaToCloud();
@@ -2395,10 +2574,52 @@ const actions = {
     render();
   },
   async deleteSavedAcca(id) {
+    if (!db || !fbAuth?.currentUser) return;
     try {
-      await deleteDoc(doc(db, "my_accas", id));
+      await deleteDoc(doc(db, "accas", id));
       showToast("Saved acca removed.");
-    } catch {}
+    } catch (error) {
+      console.error("Firestore deleteAcca failed: " + (error?.message || error));
+      showToast("Delete Failed: " + (error?.message || error));
+    }
+  },
+  async markAllNotificationsRead() {
+    state.readNotifsAt = Date.now();
+    localStorage.setItem("go_notif_read_at", String(state.readNotifsAt));
+    if (db && fbAuth?.currentUser) {
+      const uid = fbAuth.currentUser.uid;
+      const unread = (state.userNotifications || []).filter((n) => n.read !== true);
+      await Promise.allSettled(
+        unread.map((n) => setDoc(doc(db, "notifications", uid, "items", n.id), { read: true }, { merge: true }))
+      );
+    }
+    updateHeaderAndNav();
+    renderModal();
+  },
+  async runDebugSync() {
+    const fbUser = fbAuth?.currentUser;
+    const uid = fbUser?.uid || state.user?.uid || "none";
+    const loggedIn = fbUser ? "YES (Firebase Auth)" : state.user?.isLocal ? "LOCAL ONLY (no Firebase Auth token)" : "NO";
+    if (!db || !fbUser?.uid) {
+      state.debugSyncResult = {
+        uid,
+        loggedIn,
+        ok: false,
+        message: "Sign in with Google or Phone OTP so Firestore receives an auth token.",
+        at: new Date().toLocaleTimeString()
+      };
+      showToast("Debug Sync: Not signed in with Firebase Auth");
+      return render();
+    }
+    try {
+      await setDoc(doc(db, "syncTests", fbUser.uid), { uid: fbUser.uid, ok: true, updatedAt: Date.now() }, { merge: true });
+      state.debugSyncResult = { uid, loggedIn, ok: true, message: "Firestore Write Success ✅ (syncTests/" + fbUser.uid + ")", at: new Date().toLocaleTimeString() };
+      showToast("Debug Sync: Firestore Write Success ✅");
+    } catch (error) {
+      state.debugSyncResult = { uid, loggedIn, ok: false, message: "Failed: " + (error?.message || error), at: new Date().toLocaleTimeString() };
+      showToast("Debug Sync Failed: " + (error?.message || error));
+    }
+    render();
   },
 
   async toggleLikeSlip(slip) {
@@ -2923,6 +3144,14 @@ const actions = {
     }
     render();
     const res = await syncUserProgressToFirestore({ addPoints: points, addWins: 1, addSlips: 0 });
+    if (res.ok && fbAuth?.currentUser?.uid) {
+      sendNotification(
+        fbAuth.currentUser.uid,
+        `Your Acca Won! +${points} points 🎉`,
+        `${slip.title || "Winning Slip"} · ${fmtOdds(totalOdds)}x posted to Global Ranks.`,
+        "win"
+      );
+    }
     showToast(
       res.ok
         ? `WIN posted! ${username} earned +${points} pts globally.`
@@ -3021,14 +3250,29 @@ const actions = {
         bookingCodes: codeSb ? { sportybet_code: codeSb } : {},
         createdAt: serverTimestamp()
       });
-      console.log("Firestore write success: slips (published)");
+      await addDoc(collection(db, "communityPosts"), {
+        uid: state.user.uid,
+        username: tipsterName,
+        photoURL: cleanPhotoUrl(state.profile?.photoURL || fbAuth?.currentUser?.photoURL || ""),
+        type: "acca",
+        matches: [{ home, away, league, market, selection: pick, odds }],
+        totalOdds: odds,
+        stake: Number(state.stakeTzs) || 0,
+        wonAmount: 0,
+        imageUrl: "",
+        caption: title,
+        likes: [],
+        createdAt: serverTimestamp()
+      });
+      notifyOnlineFriends(`${tipsterName} published a new Acca ${fmtOdds(odds)}x`, title, "acca");
+      console.log("Firestore write success: slips & communityPosts (published)");
       logHistory("publish", `Published "${title}"`, `${fmtOdds(odds)}x`);
       await syncUserProgressToFirestore({ addPoints: 10, addWins: 0, addSlips: 1 });
-      showToast("Slip published live (+10 pts on Leaderboard)!");
-      go("/");
+      showToast("Published to Community & Slips! (+10 pts) ✅");
+      go("/community");
     } catch (error) {
       console.error("Firestore write failed: " + (error?.message || error));
-      showToast("Failed to save - Check internet / Firestore Rules");
+      showToast("Publish Failed: " + (error?.message || error));
     }
   },
 
@@ -3433,7 +3677,9 @@ function updateHeaderAndNav() {
     if (sideLabel) sideLabel.textContent = "Account";
   }
 
-  const unread = state.notifications.filter((n) => (n.createdAt?.toMillis?.() || 0) > state.readNotifsAt).length;
+  const inboxUnread = (state.userNotifications || []).filter((n) => n.read !== true).length;
+  const broadcastUnread = state.notifications.filter((n) => (n.createdAt?.toMillis?.() || 0) > state.readNotifsAt).length;
+  const unread = inboxUnread + broadcastUnread;
   const dot = document.getElementById("mobile-notif-dot");
   const sideCount = document.getElementById("side-notif-count");
   if (dot) {
@@ -3539,21 +3785,30 @@ function renderModal() {
     );
     sheet.appendChild(renderMyAccaContent(state, actions, false));
   } else if (state.modal === "notifications") {
+    const mergedNotifs = [...(state.userNotifications || []), ...(state.notifications || [])]
+      .sort((a, b) => (b.createdAt?.toMillis?.() || Number(b.createdAtMs) || 0) - (a.createdAt?.toMillis?.() || Number(a.createdAtMs) || 0));
     sheet.appendChild(
-      el("div", { class: "row", style: { marginBottom: "10px" } }, [
-        el("h3", { class: "card-title gold", text: "Notifications" }),
+      el("div", { class: "row", style: { marginBottom: "10px", gap: "6px", alignItems: "center" } }, [
+        el("h3", { class: "card-title gold", style: { margin: 0, flex: 1 }, text: "Notifications" }),
+        mergedNotifs.length > 0
+          ? el("button", { class: "btn btn-outline btn-sm", text: "Mark All Read", onClick: () => actions.markAllNotificationsRead() })
+          : null,
         el("button", { class: "btn btn-outline btn-sm", text: "Close", onClick: () => { state.modal = null; renderModal(); } })
       ])
     );
-    if (state.notifications.length === 0) {
-      sheet.appendChild(el("p", { class: "sub", text: "No notifications yet." }));
+    if (mergedNotifs.length === 0) {
+      sheet.appendChild(el("p", { class: "sub", text: "No notifications yet - When friend publishes, you'll see it here" }));
     } else {
-      state.notifications.forEach((n) => {
+      mergedNotifs.forEach((n) => {
+        const isUnread = n.inbox ? n.read !== true : (n.createdAt?.toMillis?.() || 0) > state.readNotifsAt;
         sheet.appendChild(
-          el("div", { class: "sub-item" }, [
-            el("strong", { text: n.title || "GOLDENODDS" }),
+          el("div", { class: "sub-item", style: isUnread ? { borderColor: "var(--gold)" } : {} }, [
+            el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center" } }, [
+              el("strong", { text: n.title || "GOLDENODDS" }),
+              isUnread ? el("span", { class: "badge badge-gold", text: "NEW" }) : null
+            ]),
             el("p", { class: "sub", text: n.body || n.message || "" }),
-            el("div", { class: "sub", style: { fontSize: "10px" }, text: fmtDate(n.createdAt) })
+            el("div", { class: "sub", style: { fontSize: "10px" }, text: fmtDate(n.createdAt || n.createdAtMs) })
           ])
         );
       });

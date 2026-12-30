@@ -292,7 +292,7 @@ service cloud.firestore {
 
     function isValidPublicProfile(data) {
       return data.keys().hasAll(['username']) &&
-             data.keys().hasOnly(['uid', 'username', 'email', 'phone', 'photoURL', 'photoBase64', 'points', 'wins', 'slips', 'authMethod', 'isOnline', 'lastActive', 'createdAt', 'updatedAt']) &&
+             data.keys().hasOnly(['uid', 'username', 'email', 'phone', 'photoURL', 'photoBase64', 'points', 'wins', 'slips', 'authMethod', 'isOnline', 'lastSeen', 'lastAccaAt', 'fcmToken', 'lastActive', 'createdAt', 'updatedAt']) &&
              data.username is string && data.username.size() >= 2 && data.username.size() <= 40 &&
              (!('uid' in data) || (data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128)) &&
              (!('email' in data) || data.email == null || (data.email is string && data.email.size() <= 120)) &&
@@ -304,6 +304,9 @@ service cloud.firestore {
              (!('slips' in data) || (data.slips is int && data.slips >= 0 && data.slips <= 100000)) &&
              (!('authMethod' in data) || (data.authMethod is string && data.authMethod in ['google', 'phone', 'username'])) &&
              (!('isOnline' in data) || data.isOnline is bool) &&
+             (!('lastSeen' in data) || data.lastSeen is int || data.lastSeen is timestamp) &&
+             (!('lastAccaAt' in data) || data.lastAccaAt is int || data.lastAccaAt is timestamp) &&
+             (!('fcmToken' in data) || data.fcmToken == null || (data.fcmToken is string && data.fcmToken.size() <= 500)) &&
              (!('lastActive' in data) || (data.lastActive is string && data.lastActive.size() <= 40) || data.lastActive is timestamp) &&
              (!('createdAt' in data) || (data.createdAt is string && data.createdAt.size() <= 40) || data.createdAt is timestamp) &&
              (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 40) || data.updatedAt is timestamp);
@@ -499,6 +502,46 @@ service cloud.firestore {
       allow delete: if isSignedIn() && isValidId(slipId) && (existing().uid == request.auth.uid || isAdmin());
     }
 
+    // Cloud-saved user Accas (owner read/write/delete)
+    match /accas/{accaId} {
+      allow get: if isSignedIn() && isValidId(accaId) && (resource.data.uid == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && resource.data.uid == request.auth.uid;
+      allow create: if isSignedIn() &&
+                       isValidId(accaId) &&
+                       incoming().uid == request.auth.uid &&
+                       incoming().keys().hasAll(['uid', 'username', 'matches', 'totalOdds', 'status', 'likes', 'createdAt']) &&
+                       incoming().matches is list && incoming().matches.size() <= 40 &&
+                       incoming().totalOdds is number && incoming().totalOdds >= 1.0 &&
+                       incoming().status is string && incoming().status in ['pending', 'won', 'lost', 'PENDING', 'WON', 'LOST'] &&
+                       incoming().likes is int && incoming().likes >= 0;
+      allow update: if isSignedIn() && isValidId(accaId) && (existing().uid == request.auth.uid || isAdmin());
+      allow delete: if isSignedIn() && isValidId(accaId) && (existing().uid == request.auth.uid || isAdmin());
+    }
+
+    // Real-time Community Posts (accas & won slips)
+    match /communityPosts/{postId} {
+      allow read: if true;
+      allow create: if isSignedIn() &&
+                       isValidId(postId) &&
+                       incoming().uid == request.auth.uid &&
+                       incoming().keys().hasAll(['uid', 'username', 'type', 'createdAt']) &&
+                       incoming().type is string && incoming().type in ['acca', 'wonSlip'] &&
+                       incoming().username is string && incoming().username.size() >= 1 && incoming().username.size() <= 60;
+      allow update: if isSignedIn() &&
+                       isValidId(postId) &&
+                       (
+                         isAdmin() ||
+                         existing().uid == request.auth.uid ||
+                         incoming().diff(existing()).affectedKeys().hasOnly(['likes'])
+                       );
+      allow delete: if isSignedIn() && isValidId(postId) && (existing().uid == request.auth.uid || isAdmin());
+    }
+
+    // Owner-only Firestore sync diagnostic test document
+    match /syncTests/{userId} {
+      allow read, write: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+    }
+
     // Public slips with bookingCodes map and slip_legs subcollection
     match /slips/{slipId} {
       allow get: if isValidId(slipId);
@@ -622,12 +665,28 @@ service cloud.firestore {
       allow delete: if isSignedIn() && isValidId(followId) && (existing().userId == request.auth.uid || isAdmin());
     }
 
-    // Broadcast notifications (admin publish)
+    // Broadcast notifications (admin publish) + per-user in-app notifications inbox
     match /notifications/{notifId} {
       allow get: if isValidId(notifId);
       allow list: if true;
       allow create, update: if isAdmin() && isValidId(notifId) && isValidNotification(incoming());
       allow delete: if isAdmin() && isValidId(notifId);
+
+      match /items/{itemId} {
+        allow get, list: if isSignedIn() && request.auth.uid == notifId;
+        allow create: if isSignedIn() &&
+                         isValidId(notifId) &&
+                         isValidId(itemId) &&
+                         incoming().keys().hasAll(['title', 'body', 'type', 'read', 'createdAt']) &&
+                         incoming().title is string && incoming().title.size() >= 1 && incoming().title.size() <= 140 &&
+                         incoming().body is string && incoming().body.size() <= 400 &&
+                         incoming().type is string && incoming().type.size() <= 40 &&
+                         incoming().read is bool;
+        allow update: if isSignedIn() &&
+                         request.auth.uid == notifId &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['read']);
+        allow delete: if isSignedIn() && request.auth.uid == notifId;
+      }
     }
 
     // Cached fixtures & live scores (Cloud Functions / Admin write; everyone read)

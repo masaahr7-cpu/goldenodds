@@ -261,7 +261,7 @@ function parseTimeMs(val) {
 function isUserOnline(profileOrEntry) {
   if (!profileOrEntry) return false;
   if (profileOrEntry.isOnline === false) return false;
-  const ms = parseTimeMs(profileOrEntry.lastActive || profileOrEntry.updatedAt || profileOrEntry.lastActiveMs);
+  const ms = parseTimeMs(profileOrEntry.lastSeen || profileOrEntry.lastActive || profileOrEntry.updatedAt || profileOrEntry.lastActiveMs);
   return ms > 0 && (Date.now() - ms) < ONLINE_WINDOW_MS;
 }
 
@@ -269,7 +269,7 @@ function getOnlineProfiles(state) {
   const list = Array.isArray(state?.onlineProfiles) ? state.onlineProfiles : [];
   return list
     .filter((p) => p && p.username && isUserOnline(p))
-    .sort((a, b) => parseTimeMs(b.lastActive) - parseTimeMs(a.lastActive));
+    .sort((a, b) => parseTimeMs(b.lastSeen || b.lastActive) - parseTimeMs(a.lastSeen || a.lastActive));
 }
 
 function renderAvatarWithPresence(username, photoSrc, sizePx = 36, online = false, extraClass = "") {
@@ -282,6 +282,7 @@ function renderAvatarWithPresence(username, photoSrc, sizePx = 36, online = fals
 
 export function renderOnlineNowSection(state) {
   const onlineUsers = getOnlineProfiles(state);
+  const myUid = state?.user?.uid || "";
   const card = el("div", { class: "card", id: "online-now-card" }, [
     el("div", { class: "row", style: { alignItems: "center", justifyContent: "space-between", marginBottom: "4px" } }, [
       el("div", { style: { display: "flex", alignItems: "center", gap: "6px" } }, [
@@ -305,10 +306,12 @@ export function renderOnlineNowSection(state) {
 
   const strip = el("div", { class: "online-now-strip" });
   onlineUsers.slice(0, 20).forEach((p) => {
+    const isMe = Boolean(myUid) && (p.uid === myUid || p.id === myUid);
+    const label = `${p.username}${isMe ? " (You)" : ""}`;
     strip.appendChild(
-      el("div", { class: "online-user-chip", title: `${p.username} — Online now` }, [
+      el("div", { class: "online-user-chip", title: `${label} — Online now` }, [
         renderAvatarWithPresence(p.username, p.photoBase64 || p.photoURL || "", 40, true),
-        el("span", { class: "online-user-name", text: p.username })
+        el("span", { class: "online-user-name", text: label })
       ])
     );
   });
@@ -2169,7 +2172,102 @@ export function renderCommunity(container, state, actions) {
     container.appendChild(formCard);
   }
 
-  // Feed (newest first)
+  // Live Community Feed (communityPosts: published accas & won slips)
+  const posts = Array.isArray(state.communityPosts) ? state.communityPosts : [];
+  if (posts.length > 0) {
+    container.appendChild(
+      el("div", { class: "card", id: "community-posts-header", style: { paddingBottom: "10px" } }, [
+        el("div", { class: "row", style: { alignItems: "center", justifyContent: "space-between", gap: "8px" } }, [
+          el("h3", { class: "card-title gold", style: { margin: 0 }, text: `Community Feed (${posts.length})` }),
+          el("span", { class: "badge badge-green", text: "LIVE" })
+        ]),
+        el("p", { class: "sub", style: { margin: "4px 0 0", fontSize: "12px" }, text: "Published Accas & Won Slips synced in real time." })
+      ])
+    );
+    posts.forEach((post) => {
+      const likesArr = Array.isArray(post.likes) ? post.likes : [];
+      const isLiked = Boolean(myUid) && likesArr.includes(myUid);
+      const isWon = post.type === "wonSlip";
+      const matchList = Array.isArray(post.matches) ? post.matches : [];
+      const stakeNum = Number(post.stake) || 0;
+      const wonNum = Number(post.wonAmount) || 0;
+
+      const postCard = el("div", { class: "card" }, [
+        el("div", { class: "row", style: { alignItems: "center", gap: "10px" } }, [
+          renderAvatarCircle(post.username || "Player", post.photoURL || "", 36),
+          el("div", { style: { flex: 1, minWidth: 0 } }, [
+            el("strong", { style: { fontSize: "14px", display: "block" }, text: post.username || "Player" }),
+            el("div", { class: "sub", style: { fontSize: "11px" }, text: fmtDate(post.createdAt) })
+          ]),
+          el("span", { class: isWon ? "badge badge-green" : "badge badge-gold", text: isWon ? "WON SLIP" : "ACCA" })
+        ]),
+        post.caption ? el("p", { style: { fontSize: "13px", margin: "8px 0 4px", lineHeight: "1.45" }, text: post.caption }) : null,
+        isWon && (stakeNum > 0 || wonNum > 0)
+          ? el("div", { class: "won-amount-strip" }, [
+              el("div", {}, [
+                el("div", { class: "muted", style: { fontSize: "10px", textTransform: "uppercase" }, text: "Stake" }),
+                el("strong", { style: { fontSize: "14px" }, text: fmtTzs(stakeNum) })
+              ]),
+              el("span", { class: "gold", style: { fontWeight: "900", fontSize: "16px" }, text: "→" }),
+              el("div", { style: { textAlign: "right" } }, [
+                el("div", { class: "muted", style: { fontSize: "10px", textTransform: "uppercase" }, text: "Won" }),
+                el("strong", { class: "green", style: { fontSize: "15px" }, text: fmtTzs(wonNum) })
+              ])
+            ])
+          : null,
+        Number(post.totalOdds) > 0
+          ? el("div", { class: "sub", style: { fontSize: "12px", marginTop: "6px" }, text: `Total Odds: ${fmtOdds(post.totalOdds)}x${!isWon && stakeNum > 0 ? ` · Stake ${fmtTzs(stakeNum)}` : ""}` })
+          : null,
+        matchList.length > 0
+          ? el(
+              "div",
+              { style: { marginTop: "6px", display: "flex", flexDirection: "column", gap: "4px" } },
+              matchList.slice(0, 6).map((m) => {
+                if (typeof m === "string") {
+                  return el("div", { class: "sub", style: { fontSize: "11px" }, text: m });
+                }
+                const teams = [m.home, m.away].filter(Boolean).join(" vs ") || m.match || "Match";
+                const pick = [m.market, m.selection || m.pick].filter(Boolean).join(": ");
+                return el("div", { class: "sub-item row", style: { padding: "6px 8px", alignItems: "center", justifyContent: "space-between", gap: "6px" } }, [
+                  el("div", { style: { minWidth: 0, flex: 1 } }, [
+                    el("div", { style: { fontSize: "12px", fontWeight: "600", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }, text: teams }),
+                    pick ? el("div", { class: "sub", style: { fontSize: "11px" }, text: pick }) : null
+                  ]),
+                  Number(m.odds) > 0 ? el("strong", { class: "gold", style: { fontSize: "12px" }, text: `${fmtOdds(m.odds)}` }) : null
+                ]);
+              })
+            )
+          : null,
+        isSafeAvatarSrc(post.imageUrl)
+          ? el("img", {
+              src: post.imageUrl,
+              alt: `${post.username || "Player"} community slip`,
+              class: "won-slip-image",
+              onClick: () =>
+                actions.openWonSlipZoom &&
+                actions.openWonSlipZoom({
+                  imageBase64: post.imageUrl,
+                  username: post.username || "Player",
+                  bookmaker: isWon ? "Won Slip" : "Acca",
+                  stake: stakeNum,
+                  wonAmount: wonNum
+                })
+            })
+          : null,
+        el("div", { class: "row-wrap", style: { gap: "6px", marginTop: "8px" } }, [
+          el("button", {
+            type: "button",
+            class: isLiked ? "btn btn-gold btn-sm" : "btn btn-outline btn-sm",
+            text: `${isLiked ? "❤️" : "🤍"} ${likesArr.length}`,
+            onClick: () => actions.toggleLikeCommunityPost && actions.toggleLikeCommunityPost(post)
+          })
+        ])
+      ]);
+      container.appendChild(postCard);
+    });
+  }
+
+  // Won Slips Feed (newest first)
   const list = Array.isArray(state.wonSlips) ? state.wonSlips : [];
   if (state.wonSlipsLoading && list.length === 0) {
     container.appendChild(
@@ -2182,20 +2280,22 @@ export function renderCommunity(container, state, actions) {
     return;
   }
   if (list.length === 0) {
-    container.appendChild(
-      el("div", { class: "card", style: { textAlign: "center", padding: "26px 16px" } }, [
-        el("h3", { class: "card-title gold", text: "Be first to share your won slip!" }),
-        el("p", { class: "sub", style: { marginBottom: "12px" }, text: "Post a real winning ticket from SportyBet, BetPawa, 1xBet & more so the community sees it live." }),
-        el("button", {
-          type: "button",
-          class: "btn btn-gold",
-          text: "+ Share My Won Slip",
-          onClick: () => {
-            if (!state.showShareWonForm && actions.toggleShareWonForm) actions.toggleShareWonForm();
-          }
-        })
-      ])
-    );
+    if (posts.length === 0) {
+      container.appendChild(
+        el("div", { class: "card", style: { textAlign: "center", padding: "26px 16px" } }, [
+          el("h3", { class: "card-title gold", text: "Be first to share your won slip!" }),
+          el("p", { class: "sub", style: { marginBottom: "12px" }, text: "Post a real winning ticket from SportyBet, BetPawa, 1xBet & more so the community sees it live." }),
+          el("button", {
+            type: "button",
+            class: "btn btn-gold",
+            text: "+ Share My Won Slip",
+            onClick: () => {
+              if (!state.showShareWonForm && actions.toggleShareWonForm) actions.toggleShareWonForm();
+            }
+          })
+        ])
+      );
+    }
     return;
   }
 
@@ -2434,20 +2534,23 @@ export function renderMySlips(container, state, actions) {
 
   // Saved Accas
   const accaCard = el("div", { class: "card" }, [el("h3", { class: "card-title gold", text: `Saved My Accas (${state.savedAccas.length})` })]);
-  state.savedAccas.forEach((a) =>
+  state.savedAccas.forEach((a) => {
+    const legCount = (a.matches || a.legs || []).length;
+    const statusLabel = String(a.status || "pending").toUpperCase();
     accaCard.appendChild(
-      el("div", { class: "sub-item row" }, [
-        el("div", {}, [
-          el("strong", { text: `${a.title} · ${fmtOdds(a.totalOdds)}x` }),
-          el("div", { class: "sub", text: `${(a.legs || []).length} legs · ${fmtTzs(a.stakeTzs)} · ${a.bookmaker}` })
+      el("div", { class: "sub-item row", style: { gap: "8px", alignItems: "center" } }, [
+        el("div", { style: { flex: 1, minWidth: 0 } }, [
+          el("strong", { text: `${a.title || "Saved Acca"} · ${fmtOdds(a.totalOdds)}x` }),
+          el("div", { class: "sub", text: `${legCount} legs · ${fmtTzs(a.stakeTzs || 0)} · ${a.bookmaker || "SportyBet"}` })
         ]),
-        el("div", { class: "row" }, [
+        el("div", { class: "row", style: { gap: "6px", alignItems: "center" } }, [
+          el("span", { class: badgeClass(statusLabel), text: statusLabel }),
           el("button", { class: "btn btn-gold btn-sm", text: "Load", onClick: () => actions.loadSavedAcca(a) }),
-          el("button", { class: "btn btn-outline btn-sm", text: "X", onClick: () => actions.deleteSavedAcca(a.id) })
+          el("button", { class: "btn btn-outline btn-sm", text: "Delete", onClick: () => actions.deleteSavedAcca(a.id) })
         ])
       ])
-    )
-  );
+    );
+  });
   if (state.savedAccas.length === 0) accaCard.appendChild(el("p", { class: "sub", text: "No saved accas yet." }));
   container.appendChild(accaCard);
 
@@ -2961,6 +3064,41 @@ export function renderAccount(container, state, actions) {
       el("div", { class: "row", style: { marginTop: "12px", gap: "8px" } }, [
         el("button", { class: "btn btn-outline", style: { flex: 1 }, text: "My Slips", onClick: () => actions.go("/my-slips") }),
         el("button", { class: "btn btn-gold", style: { flex: 1 }, text: "Logout", onClick: actions.logout })
+      ]),
+      el("div", { style: { marginTop: "12px", paddingTop: "12px", borderTop: "1px solid var(--border)" } }, [
+        el("div", { class: "row", style: { alignItems: "center", justifyContent: "space-between", gap: "8px" } }, [
+          el("span", { class: "sub", style: { fontSize: "12px" }, text: "Cloud Sync Diagnostics" }),
+          el("button", {
+            type: "button",
+            class: "btn btn-outline btn-sm",
+            id: "debug-sync-btn",
+            text: "Debug Sync",
+            onClick: () => actions.runDebugSync && actions.runDebugSync()
+          })
+        ]),
+        state.debugSyncResult
+          ? el("div", {
+              class: "sub-item",
+              style: {
+                marginTop: "8px",
+                padding: "8px 10px",
+                fontSize: "12px",
+                borderColor: state.debugSyncResult.ok ? "var(--green, #22c55e)" : "var(--red, #ef4444)"
+              }
+            }, [
+              el("div", {}, [el("strong", { text: "My UID: " }), el("span", { text: state.debugSyncResult.uid })]),
+              el("div", {}, [el("strong", { text: "Is Logged In? " }), el("span", { text: state.debugSyncResult.loggedIn })]),
+              el("div", {
+                style: {
+                  marginTop: "4px",
+                  fontWeight: "700",
+                  color: state.debugSyncResult.ok ? "var(--green, #22c55e)" : "var(--red, #ef4444)"
+                },
+                text: state.debugSyncResult.message
+              }),
+              el("div", { class: "sub", style: { fontSize: "10px", marginTop: "2px" }, text: `Checked at ${state.debugSyncResult.at}` })
+            ])
+          : null
       ])
     ])
   );
