@@ -15,16 +15,67 @@ const resolvedAuthDomain =
     ? window.location.hostname
     : PROD_AUTH_DOMAIN;
 
-export const FIREBASE_CONFIG = {
-  apiKey: "AIzaSyAq8jyssc5_wi1RjFWHIxlglH6MIElhHAs",
-  authDomain: resolvedAuthDomain,
-  projectId: "com-aistudio-goldenodds-a18ed",
-  storageBucket: "com-aistudio-goldenodds-a18ed.firebasestorage.app",
-  messagingSenderId: "576945264413",
-  appId: "1:576945264413:web:goldenodds"
-};
+const metaEnv = (typeof import.meta !== "undefined" && import.meta.env) ? import.meta.env : {};
 
-export const DATABASE_ID = "ai-studio-android-goldenod-2e628a51-ad69-4668-981f-184e1a5d0f38";
+function readGlobalConfig() {
+  return (typeof window !== "undefined" && window.__FIREBASE_CONFIG__) || {};
+}
+
+export function getFirebaseConfigFromEnv() {
+  const winCfg = readGlobalConfig();
+  return {
+    apiKey: metaEnv.VITE_FIREBASE_API_KEY || winCfg.apiKey || "",
+    authDomain: metaEnv.VITE_FIREBASE_AUTH_DOMAIN || winCfg.authDomain || resolvedAuthDomain,
+    projectId: metaEnv.VITE_FIREBASE_PROJECT_ID || winCfg.projectId || "",
+    storageBucket: metaEnv.VITE_FIREBASE_STORAGE_BUCKET || winCfg.storageBucket || "",
+    messagingSenderId: metaEnv.VITE_FIREBASE_MESSAGING_SENDER_ID || winCfg.messagingSenderId || "",
+    appId: metaEnv.VITE_FIREBASE_APP_ID || winCfg.appId || "",
+    measurementId: metaEnv.VITE_FIREBASE_MEASUREMENT_ID || winCfg.measurementId || ""
+  };
+}
+
+export const FIREBASE_CONFIG = getFirebaseConfigFromEnv();
+
+export const DATABASE_ID =
+  metaEnv.VITE_FIREBASE_DATABASE_ID ||
+  readGlobalConfig().databaseId ||
+  "ai-studio-android-goldenod-2e628a51-ad69-4668-981f-184e1a5d0f38";
+
+export async function loadFirebaseConfig() {
+  const envCfg = getFirebaseConfigFromEnv();
+  if (envCfg.apiKey && envCfg.projectId) {
+    return { firebaseConfig: envCfg, databaseId: DATABASE_ID, configured: true };
+  }
+
+  try {
+    const res = await fetch("/api/config", {
+      method: "GET",
+      cache: "no-store",
+      headers: { Accept: "application/json" }
+    });
+    if (res.ok) {
+      const remote = await res.json();
+      const merged = {
+        apiKey: envCfg.apiKey || remote?.apiKey || "",
+        authDomain: remote?.authDomain || envCfg.authDomain || resolvedAuthDomain,
+        projectId: envCfg.projectId || remote?.projectId || "",
+        storageBucket: envCfg.storageBucket || remote?.storageBucket || "",
+        messagingSenderId: envCfg.messagingSenderId || remote?.messagingSenderId || "",
+        appId: envCfg.appId || remote?.appId || "",
+        measurementId: envCfg.measurementId || remote?.measurementId || ""
+      };
+      const databaseId = remote?.databaseId || DATABASE_ID;
+      return {
+        firebaseConfig: merged,
+        databaseId,
+        configured: Boolean(merged.apiKey && merged.projectId)
+      };
+    }
+  } catch {}
+
+  return { firebaseConfig: envCfg, databaseId: DATABASE_ID, configured: false };
+}
+
 export const SLIP_PROXY_BASE_URL = "https://us-central1-com-aistudio-goldenodds-a18ed.cloudfunctions.net";
 export const SITE_ORIGIN = "https://goldenoddz.com";
 export const ADMIN_EMAILS = new Set(["masaahr7@gmail.com"]);

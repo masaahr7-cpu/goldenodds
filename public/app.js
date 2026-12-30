@@ -25,6 +25,7 @@ import {
   findBookie,
   FIREBASE_CONFIG,
   GENERIC_SLIP_ERROR,
+  loadFirebaseConfig,
   safeId,
   SITE_ORIGIN,
   SLIP_PROXY_BASE_URL
@@ -64,12 +65,44 @@ const LOCAL_SESSION_KEY = "goldenodds_session";
 const LOCAL_USER_DATA_PREFIX = "goldenodds_userdata_";
 const PROFILE_LOCAL_PREFIX = "goldenodds_profile_";
 const LEADERBOARD_LOCAL_KEY = "goldenodds_leaderboard";
-const LEADERBOARD_REST_URL = `https://firestore.googleapis.com/v1/projects/${FIREBASE_CONFIG.projectId}/databases/${DATABASE_ID}/documents/leaderboard`;
-const PROFILES_REST_URL = `https://firestore.googleapis.com/v1/projects/${FIREBASE_CONFIG.projectId}/databases/${DATABASE_ID}/documents/profiles`;
 const MAX_PHOTO_CHARS = 280000;
 const BLOCKED_DEMO_IDS = new Set(["demo", "test", "john", "jane", "admin"]);
 
-const fbApp = initializeApp(FIREBASE_CONFIG);
+let fbApp = null;
+let db = null;
+let activeProjectId = String(FIREBASE_CONFIG.projectId || "").trim();
+let activeDatabaseId = String(DATABASE_ID || "").trim();
+let publicListenersAttached = false;
+
+function getFirestoreDocumentsBase() {
+  if (!activeProjectId || !activeDatabaseId) return "";
+  return `https://firestore.googleapis.com/v1/projects/${activeProjectId}/databases/${activeDatabaseId}/documents`;
+}
+
+function getLeaderboardRestUrl() {
+  const base = getFirestoreDocumentsBase();
+  return base ? `${base}/leaderboard` : "";
+}
+
+function getProfilesRestUrl() {
+  const base = getFirestoreDocumentsBase();
+  return base ? `${base}/profiles` : "";
+}
+
+async function initFirebaseClient() {
+  try {
+    const { firebaseConfig, databaseId, configured } = await loadFirebaseConfig();
+    if (firebaseConfig?.projectId) activeProjectId = String(firebaseConfig.projectId).trim();
+    if (databaseId) activeDatabaseId = String(databaseId).trim();
+    if (configured && firebaseConfig.apiKey && firebaseConfig.projectId && !fbApp) {
+      fbApp = initializeApp(firebaseConfig);
+      db = initializeFirestore(fbApp, {}, activeDatabaseId);
+    }
+  } catch {
+    // Graceful fallback: local auth, localStorage, and /api/leaderboard still work.
+  }
+}
+
 const LOCAL_SLIPS_KEY = "go_manual_slips";
 
 function safeLeaderboardDocId(username) {
@@ -155,8 +188,10 @@ function saveLocalProfilePhoto(username, photoBase64) {
 async function fetchRemoteProfilePhoto(username) {
   const docId = safeLeaderboardDocId(username);
   if (!docId || isDemoUsername(docId)) return "";
+  const profilesUrl = getProfilesRestUrl();
+  if (!profilesUrl) return "";
   try {
-    const res = await fetch(`${PROFILES_REST_URL}/${encodeURIComponent(docId)}`, {
+    const res = await fetch(`${profilesUrl}/${encodeURIComponent(docId)}`, {
       method: "GET",
       headers: { Accept: "application/json" }
     });
@@ -281,22 +316,25 @@ async function fetchGlobalLeaderboard() {
   } catch {}
 
   // 2) Fallback: Direct Firestore REST API (no Auth required)
-  try {
-    const fsRes = await fetch(`${LEADERBOARD_REST_URL}?pageSize=100`, {
-      method: "GET",
-      headers: { Accept: "application/json" }
-    });
-    if (fsRes.ok) {
-      const data = await fsRes.json();
-      const docs = Array.isArray(data?.documents) ? data.documents : [];
-      const parsed = docs.map(parseFirestoreLeaderboardDoc).filter(Boolean);
-      state.leaderboard = saveLocalLeaderboard(parsed);
-      state.leaderboardSource = "global";
-      state.leaderboardLoading = false;
-      if (state.route === "/ranks" || state.route === "/account") render();
-      return state.leaderboard;
-    }
-  } catch {}
+  const leaderboardUrl = getLeaderboardRestUrl();
+  if (leaderboardUrl) {
+    try {
+      const fsRes = await fetch(`${leaderboardUrl}?pageSize=100`, {
+        method: "GET",
+        headers: { Accept: "application/json" }
+      });
+      if (fsRes.ok) {
+        const data = await fsRes.json();
+        const docs = Array.isArray(data?.documents) ? data.documents : [];
+        const parsed = docs.map(parseFirestoreLeaderboardDoc).filter(Boolean);
+        state.leaderboard = saveLocalLeaderboard(parsed);
+        state.leaderboardSource = "global";
+        state.leaderboardLoading = false;
+        if (state.route === "/ranks" || state.route === "/account") render();
+        return state.leaderboard;
+      }
+    } catch {}
+  }
 
   // 3) Offline / failure fallback: localStorage goldenodds_leaderboard
   state.leaderboard = loadLocalLeaderboard();
@@ -317,22 +355,25 @@ async function uploadProfilePhotoGlobal(username, photoBase64) {
 
   const now = new Date().toISOString();
   // Upload to Firestore profiles/{docId}
-  try {
-    const profilePatchUrl =
-      `${PROFILES_REST_URL}/${encodeURIComponent(docId)}` +
-      `?updateMask.fieldPaths=username&updateMask.fieldPaths=photoBase64&updateMask.fieldPaths=updatedAt`;
-    await fetch(profilePatchUrl, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        fields: {
-          username: { stringValue: cleanName },
-          photoBase64: { stringValue: photoBase64 },
-          updatedAt: { stringValue: now }
-        }
-      })
-    });
-  } catch {}
+  const profilesUrl = getProfilesRestUrl();
+  if (profilesUrl) {
+    try {
+      const profilePatchUrl =
+        `${profilesUrl}/${encodeURIComponent(docId)}` +
+        `?updateMask.fieldPaths=username&updateMask.fieldPaths=photoBase64&updateMask.fieldPaths=updatedAt`;
+      await fetch(profilePatchUrl, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          fields: {
+            username: { stringValue: cleanName },
+            photoBase64: { stringValue: photoBase64 },
+            updatedAt: { stringValue: now }
+          }
+        })
+      });
+    } catch {}
+  }
 
   // Sync onto leaderboard entry too
   const res = await submitLeaderboardWin({ username: cleanName, points: 0, wins: 0, slips: 0, photoBase64, date: now });
@@ -388,52 +429,55 @@ async function submitLeaderboardWin({ username, points = 0, wins = 0, slips = 0,
   } catch {}
 
   // 2) Fallback: Direct Firestore REST API (no Auth required)
-  try {
-    let prevPoints = 0;
-    let prevWins = 0;
-    let prevSlips = 0;
-    let prevPhoto = "";
-    const getRes = await fetch(`${LEADERBOARD_REST_URL}/${encodeURIComponent(docId)}`, {
-      method: "GET",
-      headers: { Accept: "application/json" }
-    });
-    if (getRes.ok) {
-      const existing = parseFirestoreLeaderboardDoc(await getRes.json());
-      if (existing) {
-        prevPoints = existing.points;
-        prevWins = existing.wins;
-        prevSlips = existing.slips;
-        prevPhoto = existing.photoBase64;
+  const leaderboardUrl = getLeaderboardRestUrl();
+  if (leaderboardUrl) {
+    try {
+      let prevPoints = 0;
+      let prevWins = 0;
+      let prevSlips = 0;
+      let prevPhoto = "";
+      const getRes = await fetch(`${leaderboardUrl}/${encodeURIComponent(docId)}`, {
+        method: "GET",
+        headers: { Accept: "application/json" }
+      });
+      if (getRes.ok) {
+        const existing = parseFirestoreLeaderboardDoc(await getRes.json());
+        if (existing) {
+          prevPoints = existing.points;
+          prevWins = existing.wins;
+          prevSlips = existing.slips;
+          prevPhoto = existing.photoBase64;
+        }
       }
-    }
-    const nextPoints = Math.min(10000000, prevPoints + addPts);
-    const nextWins = Math.min(100000, prevWins + addWins);
-    const nextSlips = Math.min(100000, prevSlips + addSlips);
-    const finalPhoto = activePhoto || prevPhoto || "";
-    const maskParts = ["username", "points", "wins", "slips", "lastActive", "date"];
-    const fields = {
-      username: { stringValue: cleanName },
-      points: { integerValue: String(nextPoints) },
-      wins: { integerValue: String(nextWins) },
-      slips: { integerValue: String(nextSlips) },
-      lastActive: { stringValue: date },
-      date: { stringValue: date }
-    };
-    if (finalPhoto && finalPhoto.startsWith("data:image/") && finalPhoto.length <= MAX_PHOTO_CHARS) {
-      fields.photoBase64 = { stringValue: finalPhoto };
-      maskParts.push("photoBase64");
-    }
-    const maskQuery = maskParts.map((k) => `updateMask.fieldPaths=${k}`).join("&");
-    const patchRes = await fetch(`${LEADERBOARD_REST_URL}/${encodeURIComponent(docId)}?${maskQuery}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ fields })
-    });
-    if (patchRes.ok) {
-      await fetchGlobalLeaderboard();
-      return { ok: true, source: "global" };
-    }
-  } catch {}
+      const nextPoints = Math.min(10000000, prevPoints + addPts);
+      const nextWins = Math.min(100000, prevWins + addWins);
+      const nextSlips = Math.min(100000, prevSlips + addSlips);
+      const finalPhoto = activePhoto || prevPhoto || "";
+      const maskParts = ["username", "points", "wins", "slips", "lastActive", "date"];
+      const fields = {
+        username: { stringValue: cleanName },
+        points: { integerValue: String(nextPoints) },
+        wins: { integerValue: String(nextWins) },
+        slips: { integerValue: String(nextSlips) },
+        lastActive: { stringValue: date },
+        date: { stringValue: date }
+      };
+      if (finalPhoto && finalPhoto.startsWith("data:image/") && finalPhoto.length <= MAX_PHOTO_CHARS) {
+        fields.photoBase64 = { stringValue: finalPhoto };
+        maskParts.push("photoBase64");
+      }
+      const maskQuery = maskParts.map((k) => `updateMask.fieldPaths=${k}`).join("&");
+      const patchRes = await fetch(`${leaderboardUrl}/${encodeURIComponent(docId)}?${maskQuery}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ fields })
+      });
+      if (patchRes.ok) {
+        await fetchGlobalLeaderboard();
+        return { ok: true, source: "global" };
+      }
+    } catch {}
+  }
 
   state.leaderboardSource = "local";
   render();
@@ -576,7 +620,7 @@ function saveLocalManualSlips(list) {
   } catch {}
 }
 
-const db = initializeFirestore(fbApp, {}, DATABASE_ID);
+// Firestore client instance is initialized dynamically after /api/config loads.
 
 // ---------- Device Identity ----------
 function getOrCreateDeviceId() {
@@ -774,7 +818,7 @@ function go(path, replace = false) {
     state.pasteRaw = parsed.slipParams.code;
     viewPastedSlip(false);
   }
-  if (parsed.route === "/ranks") {
+  if (parsed.route === "/ranks" || parsed.route === "/account") {
     fetchGlobalLeaderboard();
   }
   if (parsed.route === "/admin/system") {
@@ -832,6 +876,7 @@ function clearUserListeners() {
 }
 
 async function ensureUserProfile(user) {
+  if (!db) return;
   const ref = doc(db, "users", user.uid);
   try {
     const snap = await getDoc(ref);
@@ -853,6 +898,7 @@ async function ensureUserProfile(user) {
 }
 
 async function registerThisDevice(user) {
+  if (!db) return;
   try {
     await setDoc(
       doc(db, "users", user.uid, "devices", state.deviceId),
@@ -874,6 +920,7 @@ async function logHistory(type, title, meta = "") {
     saveLocalUserData(state.user.uid);
     return;
   }
+  if (!db) return;
   try {
     await addDoc(collection(db, "users", state.user.uid, "history"), {
       type,
@@ -886,7 +933,7 @@ async function logHistory(type, title, meta = "") {
 
 async function pushActiveAccaToCloud() {
   saveLocalAcca();
-  if (!state.user || state.user.isLocal) return;
+  if (!state.user || state.user.isLocal || !db) return;
   localAccaUpdatedAt = Date.now();
   try {
     await setDoc(doc(db, "users", state.user.uid, "active_acca", "current"), {
@@ -901,6 +948,7 @@ async function pushActiveAccaToCloud() {
 
 function attachUserListeners(user) {
   clearUserListeners();
+  if (!db) return;
 
   // Profile
   userUnsubs.push(
@@ -1025,6 +1073,8 @@ function attachUserListeners(user) {
 
 // ---------- Public Real-Time Listeners ----------
 function attachPublicListeners() {
+  if (!db || publicListenersAttached) return;
+  publicListenersAttached = true;
   onSnapshot(
     query(collection(db, "slips"), orderBy("createdAt", "desc"), limit(40)),
     (snap) => {
@@ -1316,6 +1366,11 @@ async function refreshSystemMetrics() {
       return;
     }
   } catch {}
+  if (!db) {
+    state.systemMetrics = { online: false, creditsRemaining: null, viewsToday: 0, conversionsToday: 0 };
+    render();
+    return;
+  }
   try {
     const d = eatDateKey(0);
     const isoDay = `${d.slice(0, 4)}-${d.slice(4, 6)}-${d.slice(6, 8)}`;
@@ -2036,8 +2091,19 @@ const actions = {
         ...(state.mySlips || [])
       ].slice(0, 50);
       saveLocalUserData(state.user.uid);
+      const res = await submitLeaderboardWin({
+        username: tipsterName,
+        points: 10,
+        wins: 0,
+        slips: 1,
+        photoBase64: state.profilePhoto || ""
+      });
       logHistory("publish", `Saved "${title}"`, `${fmtOdds(odds)}x`);
-      showToast(`Slip saved under ${tipsterName}!`);
+      showToast(
+        res.ok
+          ? `Slip published by ${tipsterName} (+10 pts globally)!`
+          : `Slip saved by ${tipsterName} locally (+10 pts).`
+      );
       go("/my-slips");
       return;
     }
@@ -2512,8 +2578,10 @@ function init() {
   if (savedSession) applyLocalSessionToState(savedSession);
   render();
 
-  attachPublicListeners();
-  fetchGlobalLeaderboard();
+  initFirebaseClient().finally(() => {
+    attachPublicListeners();
+    fetchGlobalLeaderboard();
+  });
   refreshLive(false);
   liveRefreshTimer = setInterval(() => {
     if (document.visibilityState === "visible" && navigator.onLine) refreshLive(false);

@@ -2,8 +2,14 @@
 // Backed by Firestore REST API (no Firebase Auth required).
 
 const ALLOWED_ORIGIN = "https://www.goldenodds.co.tz";
-const PROJECT_ID = "com-aistudio-goldenodds-a18ed";
-const DATABASE_ID = "ai-studio-android-goldenod-2e628a51-ad69-4668-981f-184e1a5d0f38";
+const PROJECT_ID =
+  process.env.VITE_FIREBASE_PROJECT_ID ||
+  process.env.FIREBASE_PROJECT_ID ||
+  "com-aistudio-goldenodds-a18ed";
+const DATABASE_ID =
+  process.env.VITE_FIREBASE_DATABASE_ID ||
+  process.env.FIREBASE_DATABASE_ID ||
+  "ai-studio-android-goldenod-2e628a51-ad69-4668-981f-184e1a5d0f38";
 const FIRESTORE_BASE = `https://firestore.googleapis.com/v1/projects/${PROJECT_ID}/databases/${DATABASE_ID}/documents`;
 const LEADERBOARD_COLLECTION = "leaderboard";
 const PROFILES_COLLECTION = "profiles";

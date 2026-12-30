@@ -237,7 +237,7 @@ export async function viewSlipViaBackend({ db, getDoc, doc, bookie, code, countr
   }
 
   // 1. Check shared Firestore cache first (saves credits & instant load)
-  if (!forceRefresh) {
+  if (!forceRefresh && db) {
     try {
       const snap = await getDoc(doc(db, "pasted_slips", cacheKey));
       if (snap.exists()) {
@@ -396,25 +396,27 @@ export async function convertSlipViaBackend({ db, getDoc, doc, fromBookie, toBoo
   }
 
   // 2. Check shared Firestore conversion cache
-  try {
-    const snap = await getDoc(doc(db, "slip_conversions", cacheKey));
-    if (snap.exists()) {
-      const d = snap.data();
-      if (d.convertedCode) {
-        return {
-          ok: true,
-          fromCache: true,
-          bookmaker: toKey,
-          bookmakerName: toBookie?.name || targetShort,
-          code: d.convertedCode,
-          newCode: d.convertedCode,
-          totalOdds: Number(d.totalOdds || 1),
-          failedLegs: Array.isArray(d.failedLegs) ? d.failedLegs : [],
-          deepLink: d.deepLink || toBookie.deepLink(d.convertedCode, country)
-        };
+  if (db) {
+    try {
+      const snap = await getDoc(doc(db, "slip_conversions", cacheKey));
+      if (snap.exists()) {
+        const d = snap.data();
+        if (d.convertedCode) {
+          return {
+            ok: true,
+            fromCache: true,
+            bookmaker: toKey,
+            bookmakerName: toBookie?.name || targetShort,
+            code: d.convertedCode,
+            newCode: d.convertedCode,
+            totalOdds: Number(d.totalOdds || 1),
+            failedLegs: Array.isArray(d.failedLegs) ? d.failedLegs : [],
+            deepLink: d.deepLink || toBookie.deepLink(d.convertedCode, country)
+          };
+        }
       }
-    }
-  } catch {}
+    } catch {}
+  }
 
   // 3. Fallback Cloud Function proxy
   try {

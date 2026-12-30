@@ -442,11 +442,7 @@ class GoldenOddsRepository(
             dao.clearSlipOfDayFlags()
         }
 
-        val tipsterId = when {
-            asAiBot -> "tipster_ai"
-            author.role == UserRole.FOUNDER.key || author.role == UserRole.ADMIN.key -> "tipster_magazi"
-            else -> author.id
-        }
+        val tipsterId = if (asAiBot) "tipster_ai" else author.id
         val tipsterName = if (asAiBot) "GOLDENODDS AI Tipster" else author.name
         val tipsterRole = when {
             asAiBot -> "Statistical Model (Read-Only)"

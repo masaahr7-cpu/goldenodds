@@ -1,4 +1,4 @@
-const CACHE_NAME = "goldenodds-web-v12";
+const CACHE_NAME = "goldenodds-web-v13";
 const SHELL_ASSETS = [
   "/",
   "/index.html",
@@ -38,9 +38,9 @@ self.addEventListener("fetch", (event) => {
   if (req.method !== "GET") return;
   const url = new URL(req.url);
 
-  // Only handle same-origin requests; never intercept Firebase Auth /__/ handler routes.
+  // Only handle same-origin requests; never intercept API endpoints or Firebase Auth /__/ handler routes.
   if (url.origin !== self.location.origin) return;
-  if (url.pathname.startsWith("/__/")) return;
+  if (url.pathname.startsWith("/__/") || url.pathname.startsWith("/api/")) return;
 
   // Navigation requests (clean URLs like /live, /paste-slip, /slip/...) -> network first, offline shell fallback
   if (req.mode === "navigate") {
