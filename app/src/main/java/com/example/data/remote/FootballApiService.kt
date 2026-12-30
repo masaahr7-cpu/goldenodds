@@ -185,6 +185,18 @@ class FootballApiService {
                 val shotsAway = aStats["totalShots"]?.roundToInt()
                 val sotHome = hStats["shotsOnTarget"]?.roundToInt()
                 val sotAway = aStats["shotsOnTarget"]?.roundToInt()
+                val foulsHome = hStats["foulsCommitted"]?.roundToInt()
+                val foulsAway = aStats["foulsCommitted"]?.roundToInt()
+                val cornersHome = hStats["wonCorners"]?.roundToInt()
+                val cornersAway = aStats["wonCorners"]?.roundToInt()
+                val yellowHome = hStats["yellowCards"]?.roundToInt()
+                val yellowAway = aStats["yellowCards"]?.roundToInt()
+                val redHome = hStats["redCards"]?.roundToInt()
+                val redAway = aStats["redCards"]?.roundToInt()
+                val offsidesHome = hStats["offsides"]?.roundToInt()
+                val offsidesAway = aStats["offsides"]?.roundToInt()
+                val savesHome = hStats["saves"]?.roundToInt()
+                val savesAway = aStats["saves"]?.roundToInt()
 
                 // Derive deterministic indicative probabilities when odds aren't supplied
                 val seed = (eventId.hashCode() and 0x7FFFFFFF) % 24
@@ -263,7 +275,19 @@ class FootballApiService {
                         shotsHome = shotsHome,
                         shotsAway = shotsAway,
                         sotHome = sotHome,
-                        sotAway = sotAway
+                        sotAway = sotAway,
+                        foulsHome = foulsHome,
+                        foulsAway = foulsAway,
+                        cornersHome = cornersHome,
+                        cornersAway = cornersAway,
+                        yellowHome = yellowHome,
+                        yellowAway = yellowAway,
+                        redHome = redHome,
+                        redAway = redAway,
+                        offsidesHome = offsidesHome,
+                        offsidesAway = offsidesAway,
+                        savesHome = savesHome,
+                        savesAway = savesAway
                     )
                 )
 
@@ -409,3 +433,61 @@ class FootballApiService {
         }
     }
 }
+
+suspend fun fetchEspnMatchStatsBreakdown(leagueSlug: String, eventId: String): Map<String, Pair<Int, Int>> =
+    withContext(Dispatchers.IO) {
+        if (leagueSlug.isBlank() || eventId.isBlank() || leagueSlug == "tz.manual") {
+            return@withContext emptyMap()
+        }
+        val safeSlug = leagueSlug.replace(Regex("[^a-zA-Z0-9._-]"), "")
+        val safeId = eventId.replace(Regex("[^a-zA-Z0-9_-]"), "")
+        val url = "https://site.api.espn.com/apis/site/v2/sports/soccer/$safeSlug/summary?event=$safeId"
+        val http = OkHttpClient.Builder().build()
+        runCatching {
+            val req = Request.Builder().url(url).build()
+            http.newCall(req).execute().use { res ->
+                if (!res.isSuccessful) return@use emptyMap()
+                val body = res.body?.string().orEmpty()
+                val root = JSONObject(body)
+                val teams = root.optJSONObject("boxscore")?.optJSONArray("teams") ?: return@use emptyMap()
+                if (teams.length() < 2) return@use emptyMap()
+                val homeObj = (0 until teams.length()).mapNotNull { teams.optJSONObject(it) }
+                    .firstOrNull { it.optString("homeAway") == "home" } ?: teams.optJSONObject(0)
+                val awayObj = (0 until teams.length()).mapNotNull { teams.optJSONObject(it) }
+                    .firstOrNull { it.optString("homeAway") == "away" } ?: teams.optJSONObject(1)
+
+                fun parseTeam(obj: JSONObject?): Map<String, Int> {
+                    val arr = obj?.optJSONArray("statistics") ?: return emptyMap()
+                    val out = mutableMapOf<String, Int>()
+                    for (i in 0 until arr.length()) {
+                        val s = arr.optJSONObject(i) ?: continue
+                        val name = s.optString("name").ifBlank { continue }
+                        val num = s.optString("displayValue").replace("%", "").toDoubleOrNull()?.roundToInt()
+                        if (num != null) out[name] = num
+                    }
+                    return out
+                }
+
+                val h = parseTeam(homeObj)
+                val a = parseTeam(awayObj)
+                val keys = listOf(
+                    "possessionPct",
+                    "totalShots",
+                    "shotsOnTarget",
+                    "foulsCommitted",
+                    "wonCorners",
+                    "yellowCards",
+                    "redCards",
+                    "offsides",
+                    "saves"
+                )
+                buildMap {
+                    keys.forEach { k ->
+                        val hv = h[k]
+                        val av = a[k]
+                        if (hv != null && av != null) put(k, hv to av)
+                    }
+                }
+            }
+        }.getOrDefault(emptyMap())
+    }

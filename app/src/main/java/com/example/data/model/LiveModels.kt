@@ -167,6 +167,18 @@ data class LiveMatch(
     val shotsAway: Int? = null,
     val sotHome: Int? = null,
     val sotAway: Int? = null,
+    val foulsHome: Int? = null,
+    val foulsAway: Int? = null,
+    val cornersHome: Int? = null,
+    val cornersAway: Int? = null,
+    val yellowHome: Int? = null,
+    val yellowAway: Int? = null,
+    val redHome: Int? = null,
+    val redAway: Int? = null,
+    val offsidesHome: Int? = null,
+    val offsidesAway: Int? = null,
+    val savesHome: Int? = null,
+    val savesAway: Int? = null,
     val isManualTanzania: Boolean = false
 ) {
     val isLive: Boolean get() = state == "in"
@@ -223,6 +235,18 @@ data class LiveMatch(
         if (shotsAway != null) put("shotsAway", shotsAway)
         if (sotHome != null) put("sotHome", sotHome)
         if (sotAway != null) put("sotAway", sotAway)
+        if (foulsHome != null) put("foulsHome", foulsHome)
+        if (foulsAway != null) put("foulsAway", foulsAway)
+        if (cornersHome != null) put("cornersHome", cornersHome)
+        if (cornersAway != null) put("cornersAway", cornersAway)
+        if (yellowHome != null) put("yellowHome", yellowHome)
+        if (yellowAway != null) put("yellowAway", yellowAway)
+        if (redHome != null) put("redHome", redHome)
+        if (redAway != null) put("redAway", redAway)
+        if (offsidesHome != null) put("offsidesHome", offsidesHome)
+        if (offsidesAway != null) put("offsidesAway", offsidesAway)
+        if (savesHome != null) put("savesHome", savesHome)
+        if (savesAway != null) put("savesAway", savesAway)
         put("isManualTanzania", isManualTanzania)
     }
 
@@ -320,6 +344,18 @@ data class LiveMatch(
             shotsAway = if (o.has("shotsAway")) o.optInt("shotsAway") else null,
             sotHome = if (o.has("sotHome")) o.optInt("sotHome") else null,
             sotAway = if (o.has("sotAway")) o.optInt("sotAway") else null,
+            foulsHome = if (o.has("foulsHome")) o.optInt("foulsHome") else null,
+            foulsAway = if (o.has("foulsAway")) o.optInt("foulsAway") else null,
+            cornersHome = if (o.has("cornersHome")) o.optInt("cornersHome") else null,
+            cornersAway = if (o.has("cornersAway")) o.optInt("cornersAway") else null,
+            yellowHome = if (o.has("yellowHome")) o.optInt("yellowHome") else null,
+            yellowAway = if (o.has("yellowAway")) o.optInt("yellowAway") else null,
+            redHome = if (o.has("redHome")) o.optInt("redHome") else null,
+            redAway = if (o.has("redAway")) o.optInt("redAway") else null,
+            offsidesHome = if (o.has("offsidesHome")) o.optInt("offsidesHome") else null,
+            offsidesAway = if (o.has("offsidesAway")) o.optInt("offsidesAway") else null,
+            savesHome = if (o.has("savesHome")) o.optInt("savesHome") else null,
+            savesAway = if (o.has("savesAway")) o.optInt("savesAway") else null,
             isManualTanzania = o.optBoolean("isManualTanzania", false)
         )
 

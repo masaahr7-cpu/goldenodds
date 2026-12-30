@@ -1,6 +1,17 @@
 // GOLDENODDS Web & iOS PWA — local-only Account auth + global leaderboard & live feeds.
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.5/firebase-app.js";
 import {
+  getAuth,
+  getRedirectResult,
+  GoogleAuthProvider,
+  onAuthStateChanged,
+  RecaptchaVerifier,
+  signInWithPhoneNumber,
+  signInWithPopup,
+  signInWithRedirect,
+  signOut
+} from "https://www.gstatic.com/firebasejs/10.12.5/firebase-auth.js";
+import {
   addDoc,
   collection,
   deleteDoc,
@@ -31,7 +42,7 @@ import {
   SLIP_PROXY_BASE_URL
 } from "./config.js";
 import { clear, copyText, el, fmtDate, fmtOdds, fmtTzs, openExternal, showToast } from "./dom.js";
-import { fetchLiveMatches, mapManualFixtureToLive } from "./live-feed.js";
+import { fetchLiveMatches, fetchMatchStatsBreakdown, mapManualFixtureToLive } from "./live-feed.js";
 import {
   bookSelectionsViaBackend,
   consumeGuestQuota,
@@ -52,6 +63,7 @@ import {
   renderConverter,
   renderHome,
   renderLive,
+  renderMatchStatsModal,
   renderMyAccaContent,
   renderMySlips,
   renderPasteSlip,
@@ -70,9 +82,52 @@ const BLOCKED_DEMO_IDS = new Set(["demo", "test", "john", "jane", "admin"]);
 
 let fbApp = null;
 let db = null;
+let fbAuth = null;
+let recaptchaVerifier = null;
+let otpConfirmationResult = null;
+let otpResendTimer = null;
+let pendingPhoneE164 = "";
 let activeProjectId = String(FIREBASE_CONFIG.projectId || "").trim();
 let activeDatabaseId = String(DATABASE_ID || "").trim();
 let publicListenersAttached = false;
+
+function cleanPhotoUrl(raw) {
+  const s = String(raw || "").trim();
+  if (!s || s.length > 500) return "";
+  if (!s.startsWith("https://")) return "";
+  return s;
+}
+
+function normalizeTzPhone(rawInput) {
+  let digits = String(rawInput || "").replace(/\D/g, "");
+  if (digits.startsWith("255")) digits = digits.slice(3);
+  if (digits.startsWith("0")) digits = digits.slice(1);
+  if (digits.length !== 9) return "";
+  return `+255${digits}`;
+}
+
+function deriveAuthUsername(fbUser) {
+  if (!fbUser) return "Player";
+  const display = cleanLeaderboardUsername(fbUser.displayName || "");
+  if (display.length >= 2) return display;
+  if (fbUser.email) {
+    const localPart = cleanLeaderboardUsername(String(fbUser.email).split("@")[0] || "");
+    if (localPart.length >= 2) return localPart;
+  }
+  if (fbUser.phoneNumber) {
+    const tail = String(fbUser.phoneNumber).replace(/\D/g, "").slice(-4);
+    return `TZ${tail}`;
+  }
+  return "Player";
+}
+
+function detectAuthMethod(fbUser) {
+  const providers = Array.isArray(fbUser?.providerData) ? fbUser.providerData : [];
+  if (providers.some((p) => p?.providerId === "phone")) return "phone";
+  if (providers.some((p) => p?.providerId === "google.com")) return "google";
+  if (fbUser?.phoneNumber && !fbUser?.email) return "phone";
+  return "google";
+}
 
 function getFirestoreDocumentsBase() {
   if (!activeProjectId || !activeDatabaseId) return "";
@@ -89,6 +144,175 @@ function getProfilesRestUrl() {
   return base ? `${base}/profiles` : "";
 }
 
+function clearOtpTimer() {
+  if (otpResendTimer) {
+    clearInterval(otpResendTimer);
+    otpResendTimer = null;
+  }
+}
+
+function startOtpCooldown(seconds = 30) {
+  clearOtpTimer();
+  state.otpResendSeconds = seconds;
+  otpResendTimer = setInterval(() => {
+    state.otpResendSeconds = Math.max(0, Number(state.otpResendSeconds || 0) - 1);
+    if (state.otpResendSeconds <= 0) clearOtpTimer();
+    if (state.route === "/account" && state.otpSent && !state.user) render();
+  }, 1000);
+}
+
+function resetRecaptcha() {
+  if (recaptchaVerifier) {
+    try { recaptchaVerifier.clear(); } catch {}
+    recaptchaVerifier = null;
+  }
+}
+
+function ensureRecaptchaVerifier() {
+  if (!fbAuth) return null;
+  const host = document.getElementById("recaptcha-container");
+  if (!host) return null;
+  if (recaptchaVerifier) return recaptchaVerifier;
+  recaptchaVerifier = new RecaptchaVerifier(fbAuth, "recaptcha-container", {
+    size: "invisible",
+    callback: () => {},
+    "expired-callback": () => {
+      resetRecaptcha();
+    }
+  });
+  return recaptchaVerifier;
+}
+
+async function syncFirebaseProfileAndLeaderboard(fbUser, methodOverride = "") {
+  if (!db || !fbUser?.uid) return null;
+  const uid = fbUser.uid;
+  const authMethod = methodOverride || detectAuthMethod(fbUser);
+  const username = deriveAuthUsername(fbUser);
+  const email = fbUser.email || "";
+  const phone = fbUser.phoneNumber || "";
+  const photoURL = cleanPhotoUrl(fbUser.photoURL || "");
+  const nowIso = new Date().toISOString();
+
+  let profileData = {
+    uid,
+    username,
+    email,
+    phone,
+    photoURL,
+    photoBase64: "",
+    points: 0,
+    wins: 0,
+    slips: 0,
+    authMethod,
+    createdAt: nowIso,
+    updatedAt: nowIso
+  };
+
+  try {
+    const pRef = doc(db, "profiles", uid);
+    const snap = await getDoc(pRef);
+    if (snap.exists()) {
+      const ex = snap.data() || {};
+      profileData = {
+        uid,
+        username: cleanLeaderboardUsername(ex.username || username) || username,
+        email: ex.email || email,
+        phone: ex.phone || phone,
+        photoURL: cleanPhotoUrl(photoURL || ex.photoURL || ""),
+        photoBase64: String(ex.photoBase64 || "").startsWith("data:image/") ? ex.photoBase64 : "",
+        points: Math.max(0, Math.round(Number(ex.points) || 0)),
+        wins: Math.max(0, Math.round(Number(ex.wins) || 0)),
+        slips: Math.max(0, Math.round(Number(ex.slips) || 0)),
+        authMethod: ex.authMethod || authMethod,
+        createdAt: ex.createdAt || nowIso,
+        updatedAt: nowIso
+      };
+    }
+    await setDoc(pRef, profileData, { merge: true });
+  } catch {}
+
+  try {
+    const lRef = doc(db, "leaderboard", uid);
+    const lSnap = await getDoc(lRef);
+    const existing = lSnap.exists() ? lSnap.data() || {} : null;
+    const lbPayload = {
+      username: profileData.username,
+      points: Math.max(0, Math.round(Number(existing?.points ?? profileData.points) || 0)),
+      wins: Math.max(0, Math.round(Number(existing?.wins ?? profileData.wins) || 0)),
+      slips: Math.max(0, Math.round(Number(existing?.slips ?? profileData.slips) || 0)),
+      lastActive: nowIso,
+      date: nowIso
+    };
+    const lbPhotoUrl = cleanPhotoUrl(profileData.photoURL || existing?.photoURL || "");
+    const lbPhotoB64 = String(profileData.photoBase64 || existing?.photoBase64 || "");
+    if (lbPhotoUrl) lbPayload.photoURL = lbPhotoUrl;
+    if (lbPhotoB64 && lbPhotoB64.startsWith("data:image/") && lbPhotoB64.length <= MAX_PHOTO_CHARS) {
+      lbPayload.photoBase64 = lbPhotoB64;
+    }
+    await setDoc(lRef, lbPayload, { merge: true });
+  } catch {}
+
+  return profileData;
+}
+
+async function applyFirebaseUserToState(fbUser, methodOverride = "", redirectToHome = false) {
+  if (!fbUser?.uid) return;
+  const authMethod = methodOverride || detectAuthMethod(fbUser);
+  const displayName = deriveAuthUsername(fbUser);
+  const photoURL = cleanPhotoUrl(fbUser.photoURL || "");
+  const localSavedPhoto = loadLocalProfilePhoto(fbUser.uid) || loadLocalProfilePhoto(displayName);
+
+  // Clear local fallback session when signed in via Firebase Auth
+  state.user = {
+    uid: fbUser.uid,
+    username: displayName,
+    displayName,
+    email: fbUser.email || "",
+    phoneNumber: fbUser.phoneNumber || "",
+    photoURL,
+    authMethod,
+    isLocal: false,
+    getIdToken: () => fbUser.getIdToken()
+  };
+  state.profile = {
+    uid: fbUser.uid,
+    name: displayName,
+    username: displayName,
+    email: fbUser.email || "",
+    phone: fbUser.phoneNumber || "",
+    photoURL,
+    photoBase64: localSavedPhoto,
+    points: 0,
+    wins: 0,
+    slips: 0,
+    authMethod,
+    createdAt: Date.now()
+  };
+  state.profilePhoto = localSavedPhoto || photoURL;
+  state.authError = "";
+  state.authNotice = "";
+  state.authLoading = false;
+  state.authMethodActive = "";
+  state.otpSent = false;
+  state.otpDigits = ["", "", "", "", "", ""];
+  clearOtpTimer();
+  resetRecaptcha();
+  render();
+
+  const synced = await syncFirebaseProfileAndLeaderboard(fbUser, authMethod);
+  if (synced && state.user?.uid === fbUser.uid) {
+    state.profile = { ...synced, name: synced.username };
+    state.profilePhoto = synced.photoBase64 || synced.photoURL || photoURL;
+    if (synced.photoBase64) saveLocalProfilePhoto(fbUser.uid, synced.photoBase64);
+    render();
+  }
+  fetchGlobalLeaderboard();
+
+  if (redirectToHome && (state.route === "/account" || state.route === "/login")) {
+    go("/", true);
+  }
+}
+
 async function initFirebaseClient() {
   try {
     const { firebaseConfig, databaseId, configured } = await loadFirebaseConfig();
@@ -97,9 +321,26 @@ async function initFirebaseClient() {
     if (configured && firebaseConfig.apiKey && firebaseConfig.projectId && !fbApp) {
       fbApp = initializeApp(firebaseConfig);
       db = initializeFirestore(fbApp, {}, activeDatabaseId);
+      fbAuth = getAuth(fbApp);
+
+      // Handle redirect result (fallback when popup is blocked on mobile browsers)
+      getRedirectResult(fbAuth)
+        .then((res) => {
+          if (res?.user) {
+            applyFirebaseUserToState(res.user, detectAuthMethod(res.user), true);
+            showToast(`Welcome, ${deriveAuthUsername(res.user)}`);
+          }
+        })
+        .catch(() => {});
+
+      onAuthStateChanged(fbAuth, (fbUser) => {
+        if (fbUser) {
+          applyFirebaseUserToState(fbUser, detectAuthMethod(fbUser), false);
+        }
+      });
     }
   } catch {
-    // Graceful fallback: local auth, localStorage, and /api/leaderboard still work.
+    // Graceful fallback: local Username + Password auth, localStorage, and /api/leaderboard still work.
   }
 }
 
@@ -131,9 +372,11 @@ function sortLeaderboardTop20(entries) {
       const cleanName = cleanLeaderboardUsername(e.username);
       const rawPhoto = String(e.photoBase64 || "");
       const photoBase64 = rawPhoto.startsWith("data:image/") && rawPhoto.length <= MAX_PHOTO_CHARS ? rawPhoto : "";
+      const photoURL = cleanPhotoUrl(e.photoURL || "");
       return {
         id: e.id || safeLeaderboardDocId(cleanName),
         username: cleanName,
+        photoURL,
         photoBase64,
         points: Math.max(0, Math.round(Number(e.points) || 0)),
         wins: Math.max(0, Math.round(Number(e.wins) || 0)),
@@ -253,9 +496,11 @@ function parseFirestoreLeaderboardDoc(docItem) {
   const slips = Number(f.slips?.integerValue ?? f.slips?.doubleValue ?? 0);
   const rawPhoto = String(f.photoBase64?.stringValue || "");
   const photoBase64 = rawPhoto.startsWith("data:image/") && rawPhoto.length <= MAX_PHOTO_CHARS ? rawPhoto : "";
+  const photoURL = cleanPhotoUrl(f.photoURL?.stringValue || "");
   return {
     id: idPart || safeLeaderboardDocId(username),
     username,
+    photoURL,
     photoBase64,
     points: Number.isFinite(points) ? Math.max(0, Math.round(points)) : 0,
     wins: Number.isFinite(wins) ? Math.max(0, Math.round(wins)) : 0,
@@ -741,8 +986,19 @@ const state = {
   convLoading: false,
   convResult: null,
   useLocalAuth: USE_LOCAL_AUTH,
+  showUsernameLogin: false,
+  authLoading: false,
+  authMethodActive: "",
+  phoneInput: "",
+  otpSent: false,
+  otpPhoneE164: "",
+  otpDigits: ["", "", "", "", "", ""],
+  otpResendSeconds: 0,
   authError: "",
   authNotice: "",
+  activeStatsMatch: null,
+  activeMatchStats: null,
+  activeMatchStatsLoading: false,
   systemMetrics: null,
   modal: null,
   deferredPrompt: null,
@@ -782,6 +1038,7 @@ function parseRoute(pathname) {
     };
   }
   if (clean === "/tipsters") return { route: "/ranks", slipParams: null };
+  if (clean === "/login") return { route: state.user ? "/" : "/account", slipParams: null };
   if (ROUTE_META[clean]) return { route: clean, slipParams: null };
   return { route: "/", slipParams: null };
 }
@@ -2129,7 +2386,186 @@ const actions = {
     }
   },
 
-  // Local-only Auth Actions (goldenodds_users / goldenodds_session)
+  // Match Statistics Breakdown modal
+  async openMatchStats(match) {
+    if (!match) return;
+    state.activeStatsMatch = match;
+    state.activeMatchStats = match.stats || null;
+    state.activeMatchStatsLoading = match.status !== "UPCOMING" && !match.isManualTanzania;
+    state.modal = "match-stats";
+    renderModal();
+
+    if (match.status !== "UPCOMING" && !match.isManualTanzania && match.leagueSlug && match.eventId) {
+      const fresh = await fetchMatchStatsBreakdown(match.leagueSlug, match.eventId);
+      if (state.activeStatsMatch?.fixtureId === match.fixtureId) {
+        if (fresh) {
+          state.activeMatchStats = fresh;
+          match.stats = fresh;
+        }
+        state.activeMatchStatsLoading = false;
+        renderModal();
+      }
+    }
+  },
+  closeMatchStats() {
+    state.modal = null;
+    state.activeStatsMatch = null;
+    state.activeMatchStats = null;
+    state.activeMatchStatsLoading = false;
+    renderModal();
+  },
+
+  // A) Google Sign-In (One tap, no password)
+  async signInWithGoogle() {
+    state.authError = "";
+    state.authNotice = "";
+    if (!fbAuth) {
+      state.authError = "Firebase Auth is not configured yet. Use Username + Password below.";
+      return render();
+    }
+    state.authLoading = true;
+    state.authMethodActive = "google";
+    render();
+    try {
+      const provider = new GoogleAuthProvider();
+      provider.setCustomParameters({ prompt: "select_account" });
+      const res = await signInWithPopup(fbAuth, provider);
+      await applyFirebaseUserToState(res.user, "google", true);
+      showToast(`Welcome, ${deriveAuthUsername(res.user)}`);
+    } catch (err) {
+      const code = String(err?.code || "");
+      if (code === "auth/popup-blocked" || code === "auth/operation-not-supported-in-this-environment") {
+        try {
+          const provider = new GoogleAuthProvider();
+          await signInWithRedirect(fbAuth, provider);
+          return;
+        } catch {
+          state.authError = "Google sign-in popup was blocked. Please allow popups and try again.";
+        }
+      } else if (code === "auth/popup-closed-by-user" || code === "auth/cancelled-popup-request") {
+        state.authError = "";
+      } else {
+        state.authError = "Could not sign in with Google. Please try again.";
+      }
+      state.authLoading = false;
+      state.authMethodActive = "";
+      render();
+    }
+  },
+
+  // B) Phone +255 OTP Login (invisible reCAPTCHA)
+  setPhoneInput(val) {
+    state.phoneInput = String(val || "").replace(/[^\d ]/g, "").slice(0, 14);
+  },
+  setOtpDigit(idx, val) {
+    if (!Array.isArray(state.otpDigits) || state.otpDigits.length !== 6) {
+      state.otpDigits = ["", "", "", "", "", ""];
+    }
+    state.otpDigits[idx] = String(val || "").replace(/\D/g, "").slice(0, 1);
+  },
+  async sendPhoneOtp(rawPhone) {
+    state.authError = "";
+    state.authNotice = "";
+    const phoneE164 = normalizeTzPhone(rawPhone || state.phoneInput);
+    if (!phoneE164) {
+      state.authError = "Enter a valid Tanzania number (e.g. 712 345 678).";
+      return render();
+    }
+    if (!fbAuth) {
+      state.authError = "Firebase Auth is not configured yet. Use Username + Password below.";
+      return render();
+    }
+    state.phoneInput = String(rawPhone || state.phoneInput || "").trim();
+    state.authLoading = true;
+    state.authMethodActive = "phone";
+    render();
+    try {
+      const verifier = ensureRecaptchaVerifier();
+      if (!verifier) throw new Error("reCAPTCHA unavailable");
+      const result = await signInWithPhoneNumber(fbAuth, phoneE164, verifier);
+      otpConfirmationResult = result;
+      pendingPhoneE164 = phoneE164;
+      state.otpSent = true;
+      state.otpPhoneE164 = phoneE164;
+      state.otpDigits = ["", "", "", "", "", ""];
+      state.authNotice = `OTP sent to ${phoneE164}`;
+      startOtpCooldown(30);
+    } catch (err) {
+      resetRecaptcha();
+      const code = String(err?.code || "");
+      if (code === "auth/too-many-requests") {
+        state.authError = "Too many attempts. Please wait a minute and try again.";
+      } else if (code === "auth/invalid-phone-number") {
+        state.authError = "Invalid phone number. Check your +255 number.";
+      } else {
+        state.authError = "Could not send SMS OTP. Try again or use Google / Username.";
+      }
+    } finally {
+      state.authLoading = false;
+      state.authMethodActive = "";
+      render();
+      if (state.otpSent) {
+        requestAnimationFrame(() => document.getElementById("otp-digit-0")?.focus());
+      }
+    }
+  },
+  async resendPhoneOtp() {
+    if (Number(state.otpResendSeconds || 0) > 0) return;
+    resetRecaptcha();
+    state.otpDigits = ["", "", "", "", "", ""];
+    await actions.sendPhoneOtp(pendingPhoneE164 || state.phoneInput);
+  },
+  resetPhoneOtp() {
+    clearOtpTimer();
+    resetRecaptcha();
+    otpConfirmationResult = null;
+    state.otpSent = false;
+    state.otpDigits = ["", "", "", "", "", ""];
+    state.authError = "";
+    state.authNotice = "";
+    render();
+  },
+  async verifyPhoneOtp() {
+    state.authError = "";
+    state.authNotice = "";
+    const code = (state.otpDigits || []).join("").trim();
+    if (code.length !== 6) {
+      state.authError = "Enter all 6 digits of your OTP code.";
+      return render();
+    }
+    if (!otpConfirmationResult) {
+      state.authError = "OTP expired, resend";
+      return render();
+    }
+    state.authLoading = true;
+    state.authMethodActive = "otp";
+    render();
+    try {
+      const res = await otpConfirmationResult.confirm(code);
+      otpConfirmationResult = null;
+      clearOtpTimer();
+      await applyFirebaseUserToState(res.user, "phone", true);
+      showToast(`Welcome, ${deriveAuthUsername(res.user)}`);
+    } catch (err) {
+      const errCode = String(err?.code || "");
+      if (errCode === "auth/code-expired" || errCode === "auth/session-expired") {
+        state.authError = "OTP expired, resend";
+      } else {
+        state.authError = "Wrong OTP, try again";
+      }
+      state.authLoading = false;
+      state.authMethodActive = "";
+      render();
+    }
+  },
+  toggleUsernameLogin() {
+    state.showUsernameLogin = !state.showUsernameLogin;
+    state.authError = "";
+    state.authNotice = "";
+    render();
+  },
+
+  // C) Fallback Username + Password Auth (goldenodds_users / goldenodds_session)
   async localCreateAccount(rawUsername, password) {
     state.authError = "";
     state.authNotice = "";
@@ -2169,7 +2605,38 @@ const actions = {
     if (!state.user || !file) return;
     try {
       const dataUrl = await cropAndCompressImageFile(file);
-      const name = state.profile?.name || state.user.displayName || state.user.username;
+      const name = state.profile?.username || state.profile?.name || state.user.displayName || state.user.username;
+      saveLocalProfilePhoto(state.user.uid, dataUrl);
+      state.profilePhoto = dataUrl;
+      if (state.profile) state.profile.photoBase64 = dataUrl;
+      render();
+
+      if (!state.user.isLocal && db && fbAuth?.currentUser) {
+        try {
+          const nowIso = new Date().toISOString();
+          await setDoc(
+            doc(db, "profiles", state.user.uid),
+            { username: name, photoBase64: dataUrl, updatedAt: nowIso },
+            { merge: true }
+          );
+          await setDoc(
+            doc(db, "leaderboard", state.user.uid),
+            {
+              username: name,
+              photoBase64: dataUrl,
+              points: Math.max(0, Math.round(Number(state.profile?.points) || 0)),
+              wins: Math.max(0, Math.round(Number(state.profile?.wins) || 0)),
+              slips: Math.max(0, Math.round(Number(state.profile?.slips) || 0)),
+              lastActive: nowIso,
+              date: nowIso
+            },
+            { merge: true }
+          );
+          fetchGlobalLeaderboard();
+          showToast("Profile photo updated!");
+          return;
+        } catch {}
+      }
       const ok = await uploadProfilePhotoGlobal(name, dataUrl);
       showToast(ok ? "Profile photo updated!" : "Photo saved on this phone (offline).");
     } catch (err) {
@@ -2211,7 +2678,13 @@ const actions = {
     }
   },
   async logout() {
-    // Clear session ONLY — keep goldenodds_users account saved!
+    clearOtpTimer();
+    resetRecaptcha();
+    otpConfirmationResult = null;
+    if (fbAuth?.currentUser) {
+      try { await signOut(fbAuth); } catch {}
+    }
+    // Clear session ONLY — keep goldenodds_users fallback account saved!
     saveLocalSession(null);
     state.user = null;
     state.profile = null;
@@ -2221,8 +2694,12 @@ const actions = {
     state.convertedCodes = [];
     state.history = [];
     state.devices = [];
+    state.otpSent = false;
+    state.otpDigits = ["", "", "", "", "", ""];
     state.authError = "";
     state.authNotice = "";
+    state.authLoading = false;
+    state.authMethodActive = "";
     showToast("Logged out.");
     render();
   },
@@ -2260,11 +2737,13 @@ function updateHeaderAndNav() {
     const initial = nm.trim().charAt(0).toUpperCase() || "G";
     if (avatar) {
       clear(avatar);
-      if (state.profilePhoto) {
+      const activeHeaderPhoto = state.profilePhoto || state.profile?.photoURL || state.user.photoURL || "";
+      if (activeHeaderPhoto && (activeHeaderPhoto.startsWith("data:image/") || activeHeaderPhoto.startsWith("https://"))) {
         const img = document.createElement("img");
-        img.src = state.profilePhoto;
+        img.src = activeHeaderPhoto;
         img.alt = nm;
         img.className = "avatar-img";
+        img.referrerPolicy = "no-referrer";
         avatar.appendChild(img);
       } else {
         avatar.textContent = initial;
@@ -2406,6 +2885,8 @@ function renderModal() {
         );
       });
     }
+  } else if (state.modal === "match-stats") {
+    renderMatchStatsModal(sheet, state, actions);
   }
 }
 

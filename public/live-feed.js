@@ -82,8 +82,36 @@ function parseScoreboard(json, slug, leagueName) {
           : "UPCOMING";
       const home = homeObj?.team?.shortDisplayName || homeObj?.team?.displayName || "Home";
       const away = awayObj?.team?.shortDisplayName || awayObj?.team?.displayName || "Away";
+      const extractStats = (teamObj) => {
+        const arr = Array.isArray(teamObj?.statistics) ? teamObj.statistics : [];
+        const map = {};
+        for (const s of arr) {
+          if (!s?.name) continue;
+          const n = Number(String(s.displayValue ?? "").replace("%", ""));
+          if (Number.isFinite(n)) map[s.name] = Math.round(n);
+        }
+        return map;
+      };
+      const hStats = extractStats(homeObj);
+      const aStats = extractStats(awayObj);
+      const pair = (k) =>
+        Number.isFinite(hStats[k]) && Number.isFinite(aStats[k]) ? [hStats[k], aStats[k]] : null;
+      const stats = {
+        possession: pair("possessionPct"),
+        totalShots: pair("totalShots"),
+        shotsOnTarget: pair("shotsOnTarget"),
+        fouls: pair("foulsCommitted"),
+        corners: pair("wonCorners"),
+        yellowCards: pair("yellowCards"),
+        redCards: pair("redCards"),
+        offsides: pair("offsides"),
+        saves: pair("saves")
+      };
+
       const id = `feed_${slug}_${ev.id}`;
       return {
+        eventId: String(ev.id || ""),
+        leagueSlug: slug,
         fixtureId: id,
         leagueName,
         homeName: home,
@@ -96,10 +124,53 @@ function parseScoreboard(json, slug, leagueName) {
         minute: status === "LIVE" ? ev?.status?.displayClock || shortDetail : status === "HT" ? "HT" : "",
         kickoffEat: eatKickoffLabel(ev?.date),
         odds: buildIndicativeOdds(id, home, away),
+        stats,
         isManualTanzania: false
       };
     })
     .filter(Boolean);
+}
+
+export async function fetchMatchStatsBreakdown(leagueSlug, eventId) {
+  const safeSlug = String(leagueSlug || "").replace(/[^a-zA-Z0-9._-]/g, "");
+  const safeEvent = String(eventId || "").replace(/[^a-zA-Z0-9_-]/g, "");
+  if (!safeSlug || !safeEvent || safeSlug === "tz.manual") return null;
+  try {
+    const res = await fetch(
+      `https://site.api.espn.com/apis/site/v2/sports/soccer/${safeSlug}/summary?event=${safeEvent}`
+    );
+    if (!res.ok) return null;
+    const json = await res.json();
+    const teams = Array.isArray(json?.boxscore?.teams) ? json.boxscore.teams : [];
+    if (teams.length < 2) return null;
+    const homeObj = teams.find((t) => t.homeAway === "home") || teams[0];
+    const awayObj = teams.find((t) => t.homeAway === "away") || teams[1];
+    const parse = (team) => {
+      const out = {};
+      for (const s of Array.isArray(team?.statistics) ? team.statistics : []) {
+        if (!s?.name) continue;
+        const n = Number(String(s.displayValue ?? "").replace("%", ""));
+        if (Number.isFinite(n)) out[s.name] = Math.round(n);
+      }
+      return out;
+    };
+    const h = parse(homeObj);
+    const a = parse(awayObj);
+    const pair = (k) => (Number.isFinite(h[k]) && Number.isFinite(a[k]) ? [h[k], a[k]] : null);
+    return {
+      possession: pair("possessionPct"),
+      totalShots: pair("totalShots"),
+      shotsOnTarget: pair("shotsOnTarget"),
+      fouls: pair("foulsCommitted"),
+      corners: pair("wonCorners"),
+      yellowCards: pair("yellowCards"),
+      redCards: pair("redCards"),
+      offsides: pair("offsides"),
+      saves: pair("saves")
+    };
+  } catch {
+    return null;
+  }
 }
 
 export function sortMatchesInLeague(matches) {

@@ -277,22 +277,32 @@ service cloud.firestore {
 
     function isValidLeaderboardEntry(data) {
       return data.keys().hasAll(['username', 'points', 'wins']) &&
-             data.keys().hasOnly(['username', 'photoBase64', 'points', 'wins', 'slips', 'lastActive', 'date']) &&
-             data.username is string && data.username.size() >= 2 && data.username.size() <= 30 &&
+             data.keys().hasOnly(['username', 'photoURL', 'photoBase64', 'points', 'wins', 'slips', 'lastActive', 'date']) &&
+             data.username is string && data.username.size() >= 2 && data.username.size() <= 40 &&
              data.points is int && data.points >= 0 && data.points <= 10000000 &&
              data.wins is int && data.wins >= 0 && data.wins <= 100000 &&
              (!('slips' in data) || (data.slips is int && data.slips >= 0 && data.slips <= 100000)) &&
+             (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 500)) &&
              (!('photoBase64' in data) || (data.photoBase64 is string && data.photoBase64.size() <= 285000)) &&
              (!('lastActive' in data) || (data.lastActive is string && data.lastActive.size() <= 40)) &&
              (!('date' in data) || (data.date is string && data.date.size() <= 40));
     }
 
     function isValidPublicProfile(data) {
-      return data.keys().hasAll(['username', 'photoBase64', 'updatedAt']) &&
-             data.keys().hasOnly(['username', 'photoBase64', 'updatedAt']) &&
-             data.username is string && data.username.size() >= 2 && data.username.size() <= 30 &&
-             data.photoBase64 is string && data.photoBase64.size() <= 285000 &&
-             data.updatedAt is string && data.updatedAt.size() <= 40;
+      return data.keys().hasAll(['username']) &&
+             data.keys().hasOnly(['uid', 'username', 'email', 'phone', 'photoURL', 'photoBase64', 'points', 'wins', 'slips', 'authMethod', 'createdAt', 'updatedAt']) &&
+             data.username is string && data.username.size() >= 2 && data.username.size() <= 40 &&
+             (!('uid' in data) || (data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128)) &&
+             (!('email' in data) || data.email == null || (data.email is string && data.email.size() <= 120)) &&
+             (!('phone' in data) || data.phone == null || (data.phone is string && data.phone.size() <= 30)) &&
+             (!('photoURL' in data) || data.photoURL == null || (data.photoURL is string && data.photoURL.size() <= 500)) &&
+             (!('photoBase64' in data) || data.photoBase64 == null || (data.photoBase64 is string && data.photoBase64.size() <= 285000)) &&
+             (!('points' in data) || (data.points is int && data.points >= 0 && data.points <= 10000000)) &&
+             (!('wins' in data) || (data.wins is int && data.wins >= 0 && data.wins <= 100000)) &&
+             (!('slips' in data) || (data.slips is int && data.slips >= 0 && data.slips <= 100000)) &&
+             (!('authMethod' in data) || (data.authMethod is string && data.authMethod in ['google', 'phone', 'username'])) &&
+             (!('createdAt' in data) || (data.createdAt is string && data.createdAt.size() <= 40) || (data.createdAt is timestamp && data.createdAt <= request.time)) &&
+             (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 40) || (data.updatedAt is timestamp && data.updatedAt <= request.time));
     }
 
     // --- COLLECTIONS ---
@@ -397,29 +407,34 @@ service cloud.firestore {
       allow delete: if isAdmin() && isValidId(tipsterId);
     }
 
-    // Global public profile avatars (no Auth required; strictly bounded base64 <=200KB)
+    // Global public profiles (read open; authenticated owner write)
     match /profiles/{profileId} {
-      allow get: if isValidId(profileId);
-      allow list: if true;
-      allow create, update: if isValidId(profileId) && isValidPublicProfile(incoming());
-      allow delete: if false;
+      allow read: if true;
+      allow create, update: if isSignedIn() &&
+                               isValidId(profileId) &&
+                               (request.auth.uid == profileId || isAdmin()) &&
+                               isValidPublicProfile(incoming());
+      allow delete: if isSignedIn() && (request.auth.uid == profileId || isAdmin());
     }
 
-    // Global winning-slip leaderboard (no Auth required; strictly schema- and delta-validated)
+    // Global winning-slip leaderboard (read open; authenticated owner write with delta checks)
     match /leaderboard/{entryId} {
-      allow get: if isValidId(entryId);
-      allow list: if true;
-      allow create: if isValidId(entryId) &&
+      allow read: if true;
+      allow create: if isSignedIn() &&
+                       isValidId(entryId) &&
+                       (request.auth.uid == entryId || isAdmin()) &&
                        isValidLeaderboardEntry(incoming()) &&
                        incoming().points <= 5000 &&
                        incoming().wins <= 10;
-      allow update: if isValidId(entryId) &&
+      allow update: if isSignedIn() &&
+                       isValidId(entryId) &&
+                       (request.auth.uid == entryId || isAdmin()) &&
                        isValidLeaderboardEntry(incoming()) &&
                        incoming().points >= existing().points &&
                        incoming().wins >= existing().wins &&
                        incoming().points - existing().points <= 5000 &&
                        incoming().wins - existing().wins <= 10;
-      allow delete: if false;
+      allow delete: if isAdmin();
     }
 
     // Public slips with bookingCodes map and slip_legs subcollection

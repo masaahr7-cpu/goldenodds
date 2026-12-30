@@ -61,6 +61,13 @@ function cleanPhotoBase64(raw) {
   return s;
 }
 
+function cleanPhotoUrl(raw) {
+  const s = String(raw || "").trim();
+  if (!s || s.length > 500) return "";
+  if (!s.startsWith("https://")) return "";
+  return s;
+}
+
 function fromFirestoreFields(doc) {
   const f = doc?.fields || {};
   const idPart = String(doc?.name || "").split("/").pop() || "";
@@ -70,9 +77,11 @@ function fromFirestoreFields(doc) {
   const slips = Number(f.slips?.integerValue ?? f.slips?.doubleValue ?? 0);
   const lastActive = String(f.lastActive?.stringValue || f.date?.stringValue || "");
   const photoBase64 = cleanPhotoBase64(f.photoBase64?.stringValue || "");
+  const photoURL = cleanPhotoUrl(f.photoURL?.stringValue || "");
   return {
     id: idPart || safeDocId(username),
     username,
+    photoURL,
     photoBase64,
     points: Number.isFinite(points) ? Math.max(0, Math.round(points)) : 0,
     wins: Number.isFinite(wins) ? Math.max(0, Math.round(wins)) : 0,
@@ -158,6 +167,7 @@ export default async function handler(req, res) {
     const addWins = Math.min(MAX_WINS_DELTA, Math.max(0, Math.round(Number(body.wins ?? 0) || 0)));
     const addSlips = Math.min(MAX_SLIPS_DELTA, Math.max(0, Math.round(Number(body.slips ?? 0) || 0)));
     const incomingPhoto = cleanPhotoBase64(body.photoBase64);
+    const incomingPhotoUrl = cleanPhotoUrl(body.photoURL);
     const isoNow = new Date().toISOString();
     lastWriteByKey.set(rateKey, now);
 
@@ -166,6 +176,7 @@ export default async function handler(req, res) {
       let prevWins = 0;
       let prevSlips = 0;
       let prevPhoto = "";
+      let prevPhotoUrl = "";
       const getRes = await fetch(`${FIRESTORE_BASE}/${LEADERBOARD_COLLECTION}/${encodeURIComponent(docId)}`, {
         method: "GET",
         headers: { Accept: "application/json" }
@@ -176,12 +187,14 @@ export default async function handler(req, res) {
         prevWins = existing.wins;
         prevSlips = existing.slips;
         prevPhoto = existing.photoBase64;
+        prevPhotoUrl = existing.photoURL;
       }
 
       const nextPoints = Math.min(10000000, prevPoints + addPoints);
       const nextWins = Math.min(100000, prevWins + addWins);
       const nextSlips = Math.min(100000, prevSlips + addSlips);
       const finalPhoto = incomingPhoto || prevPhoto;
+      const finalPhotoUrl = incomingPhotoUrl || prevPhotoUrl;
 
       // Keep Firestore public profile doc in sync when photo is provided
       if (incomingPhoto) {
@@ -214,6 +227,10 @@ export default async function handler(req, res) {
         fields.photoBase64 = { stringValue: finalPhoto };
         masks.push("photoBase64");
       }
+      if (finalPhotoUrl) {
+        fields.photoURL = { stringValue: finalPhotoUrl };
+        masks.push("photoURL");
+      }
       const patchUrl =
         `${FIRESTORE_BASE}/${LEADERBOARD_COLLECTION}/${encodeURIComponent(docId)}` +
         `?${masks.map((m) => `updateMask.fieldPaths=${m}`).join("&")}`;
@@ -236,6 +253,7 @@ export default async function handler(req, res) {
       const entry = {
         id: docId,
         username,
+        photoURL: finalPhotoUrl,
         photoBase64: finalPhoto,
         points: nextPoints,
         wins: nextWins,

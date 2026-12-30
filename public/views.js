@@ -333,9 +333,142 @@ function renderMatchRow(m, state, actions, compact = false) {
         oddsBtn("BTTS No", m.odds.bttsNo, isSel("BTTS", "No"), () => toggle("BTTS", "No", m.odds.bttsNo))
       ])
     );
-    box.appendChild(el("div", { class: "sub", style: { fontSize: "10px", marginTop: "4px" }, text: "Indicative odds for accumulator planning" }));
+    box.appendChild(
+      el("div", { class: "row", style: { marginTop: "6px", alignItems: "center" } }, [
+        el("div", { class: "sub", style: { fontSize: "10px" }, text: "Indicative odds for accumulator planning" }),
+        !m.isManualTanzania
+          ? el("button", {
+              class: "btn btn-outline btn-sm",
+              style: { minHeight: "34px", padding: "0 10px", fontSize: "11px" },
+              text: m.status === "UPCOMING" ? "Match Info" : "Match Stats",
+              onClick: () => actions.openMatchStats(m)
+            })
+          : null
+      ])
+    );
+  } else if (!m.isManualTanzania && (m.status === "LIVE" || m.status === "HT" || m.status === "FT")) {
+    box.appendChild(
+      el("button", {
+        class: "btn btn-outline btn-sm",
+        style: { marginTop: "6px", width: "100%", minHeight: "36px", fontSize: "11px" },
+        text: "View Match Stats",
+        onClick: () => actions.openMatchStats(m)
+      })
+    );
   }
   return box;
+}
+
+export function renderMatchStatsModal(sheet, state, actions) {
+  const m = state.activeStatsMatch;
+  if (!m) return;
+  const s = state.activeMatchStats || m.stats || {};
+  const scoreTxt = m.homeScore !== null && m.awayScore !== null ? `${m.homeScore} - ${m.awayScore}` : m.kickoffEat;
+
+  sheet.appendChild(
+    el("div", { class: "row", style: { marginBottom: "10px" } }, [
+      el("h3", { class: "card-title gold", style: { margin: 0 }, text: "Match Statistics" }),
+      el("button", { class: "btn btn-outline btn-sm", text: "Close", onClick: actions.closeMatchStats })
+    ])
+  );
+
+  sheet.appendChild(
+    el("div", { class: "sub-item", style: { textAlign: "center", marginBottom: "10px" } }, [
+      el("div", { class: "row", style: { justifyContent: "center", gap: "8px", marginBottom: "6px" } }, [
+        el("span", { class: "sub", style: { fontSize: "11px" }, text: m.leagueName }),
+        el("span", { class: badgeClass(m.status), text: m.status === "LIVE" ? `LIVE ${m.minute}` : m.status })
+      ]),
+      el("div", { style: { display: "grid", gridTemplateColumns: "1fr auto 1fr", gap: "10px", alignItems: "center" } }, [
+        el("strong", { style: { fontSize: "14px", textAlign: "right" }, text: m.homeName }),
+        el("span", { class: "gold", style: { fontSize: "20px", fontWeight: "900", padding: "0 6px" }, text: scoreTxt }),
+        el("strong", { style: { fontSize: "14px", textAlign: "left" }, text: m.awayName })
+      ])
+    ])
+  );
+
+  const statRow = (label, pair, suffix = "") => {
+    if (!Array.isArray(pair) || pair.length < 2) return null;
+    const h = Math.max(0, Number(pair[0]) || 0);
+    const a = Math.max(0, Number(pair[1]) || 0);
+    const total = Math.max(1, h + a);
+    const hPct = Math.min(95, Math.max(5, Math.round((h / total) * 100)));
+    const aPct = 100 - hPct;
+    return el("div", { class: "stat-row" }, [
+      el("div", { class: "stat-row-top" }, [
+        el("span", { class: "stat-val-home", text: `${h}${suffix}` }),
+        el("span", { class: "stat-val-label", text: label }),
+        el("span", { class: "stat-val-away", text: `${a}${suffix}` })
+      ]),
+      el("div", { class: "stat-bar-track" }, [
+        el("div", { class: "stat-bar-home", style: { width: `${hPct}%` } }),
+        el("div", { class: "stat-bar-away", style: { width: `${aPct}%` } })
+      ])
+    ]);
+  };
+
+  const accPair = (() => {
+    if (!Array.isArray(s.totalShots) || !Array.isArray(s.shotsOnTarget)) return null;
+    if (s.totalShots[0] <= 0 && s.totalShots[1] <= 0) return null;
+    const ha = s.totalShots[0] > 0 ? Math.min(100, Math.round((s.shotsOnTarget[0] / s.totalShots[0]) * 100)) : 0;
+    const aa = s.totalShots[1] > 0 ? Math.min(100, Math.round((s.shotsOnTarget[1] / s.totalShots[1]) * 100)) : 0;
+    return [ha, aa];
+  })();
+
+  const attack = [
+    statRow("Total Shots", s.totalShots),
+    statRow("Shots on Target", s.shotsOnTarget),
+    statRow("Shot Accuracy", accPair, "%"),
+    statRow("Corners", s.corners),
+    statRow("Offsides", s.offsides)
+  ].filter(Boolean);
+
+  const discipline = [
+    statRow("Fouls Committed", s.fouls),
+    statRow("Yellow Cards", s.yellowCards),
+    statRow("Red Cards", s.redCards)
+  ].filter(Boolean);
+
+  const hasAny = Boolean(s.possession || attack.length || discipline.length || s.saves);
+  const body = el("div", { class: "card", style: { margin: 0, padding: "12px" } });
+
+  if (state.activeMatchStatsLoading && !hasAny) {
+    body.appendChild(
+      el("div", { class: "sub", style: { textAlign: "center", padding: "18px 8px" } }, [
+        el("span", { class: "auth-spinner" }),
+        "Loading possession, shots on target, fouls & match stats..."
+      ])
+    );
+  } else if (!hasAny) {
+    body.appendChild(
+      el("p", {
+        class: "sub",
+        style: { textAlign: "center", padding: "14px 6px", margin: 0 },
+        text: m.status === "UPCOMING"
+          ? "Live match statistics (possession, shots on target, fouls, corners) appear once kickoff begins."
+          : "Detailed provider stats are not available for this fixture yet."
+      })
+    );
+  } else {
+    if (state.activeMatchStatsLoading) {
+      body.appendChild(el("div", { class: "sub", style: { fontSize: "10px", textAlign: "center", marginBottom: "4px" }, text: "Refreshing live breakdown..." }));
+    }
+    if (s.possession) {
+      body.appendChild(statRow("Possession", s.possession, "%"));
+    }
+    if (attack.length) {
+      body.appendChild(el("div", { class: "stat-group-label", text: "Attack" }));
+      attack.forEach((r) => body.appendChild(r));
+    }
+    if (discipline.length) {
+      body.appendChild(el("div", { class: "stat-group-label", text: "Discipline" }));
+      discipline.forEach((r) => body.appendChild(r));
+    }
+    if (s.saves) {
+      body.appendChild(el("div", { class: "stat-group-label", text: "Goalkeeping" }));
+      body.appendChild(statRow("Saves", s.saves));
+    }
+  }
+  sheet.appendChild(body);
 }
 
 export function renderLive(container, state, actions) {
@@ -1073,7 +1206,12 @@ export function renderConverter(container, state, actions) {
   container.appendChild(hist);
 }
 
-function renderAvatarCircle(username, photoBase64, sizePx = 36, extraClass = "") {
+function isSafeAvatarSrc(raw) {
+  const s = String(raw || "").trim();
+  return s.startsWith("data:image/") || s.startsWith("https://");
+}
+
+function renderAvatarCircle(username, photoSrc, sizePx = 36, extraClass = "") {
   const initial = String(username || "G").trim().charAt(0).toUpperCase() || "G";
   const wrap = el("div", {
     class: `user-avatar-circle ${extraClass}`.trim(),
@@ -1083,12 +1221,13 @@ function renderAvatarCircle(username, photoBase64, sizePx = 36, extraClass = "")
       fontSize: `${Math.round(sizePx * 0.42)}px`
     }
   });
-  if (photoBase64 && String(photoBase64).startsWith("data:image/")) {
+  if (isSafeAvatarSrc(photoSrc)) {
     wrap.appendChild(
       el("img", {
-        src: photoBase64,
+        src: String(photoSrc).trim(),
         alt: String(username || "Player"),
-        class: "avatar-img"
+        class: "avatar-img",
+        referrerpolicy: "no-referrer"
       })
     );
   } else {
@@ -1199,7 +1338,7 @@ export function renderTipsters(container, state, actions) {
           },
           [
             el("strong", { class: rankNum <= 3 ? "gold" : "", text: `#${rankNum}` }),
-            renderAvatarCircle(entry.username, entry.photoBase64, 34),
+            renderAvatarCircle(entry.username, entry.photoBase64 || entry.photoURL || "", 34),
             el("div", { style: { overflow: "hidden" } }, [
               el("strong", {
                 style: { display: "block", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" },
@@ -1435,13 +1574,21 @@ export function renderAdminSystem(container, state, actions) {
 export function renderAccount(container, state, actions) {
   if (!state.user) {
     const authCard = el("div", { class: "card card-gold" });
-    authCard.appendChild(el("h2", { class: "section-title", text: "Account & Sign-In" }));
-    authCard.appendChild(el("p", { class: "sub", text: "Username + Password - saved on this phone" }));
+
+    // Top: Logo + Welcome title
+    authCard.appendChild(
+      el("div", { class: "auth-brand-top" }, [
+        el("img", { src: "/icons/icon-192.png", alt: "GOLDENODDS", class: "auth-logo-img" }),
+        el("h2", { class: "section-title", style: { margin: 0 }, text: "Welcome to GoldenOdds" }),
+        el("p", { class: "sub", style: { margin: 0, fontSize: "12px" }, text: "Sign in to sync your profile, slips & global rank" })
+      ])
+    );
+
     if (state.authError) {
       authCard.appendChild(
         el("p", {
           class: "red",
-          style: { fontSize: "12px", fontWeight: "700", marginTop: "8px" },
+          style: { fontSize: "12px", fontWeight: "700", marginBottom: "10px", textAlign: "center" },
           text: state.authError
         })
       );
@@ -1450,77 +1597,259 @@ export function renderAccount(container, state, actions) {
       authCard.appendChild(
         el("p", {
           class: "green",
-          style: { fontSize: "12px", fontWeight: "700", marginTop: "8px" },
+          style: { fontSize: "12px", fontWeight: "700", marginBottom: "10px", textAlign: "center" },
           text: state.authNotice
         })
       );
     }
 
-    authCard.appendChild(
-      el("input", {
-        class: "input",
-        type: "text",
-        id: "wa-username",
-        placeholder: "Username e.g. agtn",
-        autocomplete: "username",
-        autocapitalize: "none",
-        autocorrect: "off",
-        style: { marginTop: "12px" }
-      })
-    );
-    authCard.appendChild(
-      el("input", {
-        class: "input",
-        type: "password",
-        id: "wa-pass",
-        placeholder: "Password",
-        autocomplete: "current-password"
-      })
-    );
-    authCard.appendChild(
-      el("div", { class: "row", style: { gap: "8px", marginTop: "8px" } }, [
-        el("button", {
-          class: "btn btn-gold",
-          style: { flex: 1 },
-          text: "Create Account",
-          onClick: () =>
-            actions.localCreateAccount(
-              document.getElementById("wa-username")?.value || "",
-              document.getElementById("wa-pass")?.value || ""
-            )
-        }),
-        el("button", {
-          class: "btn btn-gold",
-          style: { flex: 1 },
-          text: "Login",
-          onClick: () =>
-            actions.localLogin(
-              document.getElementById("wa-username")?.value || "",
-              document.getElementById("wa-pass")?.value || ""
-            )
+    // A) Big White Google Sign-In button
+    const googleBtn = el(
+      "button",
+      {
+        type: "button",
+        class: "btn-google-white",
+        disabled: Boolean(state.authLoading),
+        onClick: () => actions.signInWithGoogle()
+      },
+      [
+        state.authLoading && state.authMethodActive === "google"
+          ? el("span", { class: "auth-spinner" })
+          : el("span", { class: "google-g-badge", text: "G" }),
+        el("span", {
+          text: state.authLoading && state.authMethodActive === "google"
+            ? "Connecting to Google..."
+            : "Continue with Google"
         })
-      ])
+      ]
     );
+    authCard.appendChild(googleBtn);
+
+    authCard.appendChild(el("div", { class: "auth-divider", text: "OR" }));
+
+    // B) Phone +255 + Invisible reCAPTCHA + 6-box OTP
+    if (!state.otpSent) {
+      const phoneInput = el("input", {
+        class: "input",
+        type: "tel",
+        id: "phone-tz-input",
+        inputmode: "tel",
+        placeholder: "7XX XXX XXX",
+        value: state.phoneInput || "",
+        autocomplete: "tel-national",
+        onInput: (e) => actions.setPhoneInput(e.target.value)
+      });
+      authCard.appendChild(
+        el("div", { class: "phone-input-group" }, [
+          el("span", { class: "phone-prefix", text: "+255" }),
+          phoneInput
+        ])
+      );
+      authCard.appendChild(
+        el(
+          "button",
+          {
+            type: "button",
+            class: "btn btn-gold",
+            style: { width: "100%", marginTop: "8px", minHeight: "48px" },
+            disabled: Boolean(state.authLoading),
+            onClick: () => actions.sendPhoneOtp(phoneInput.value)
+          },
+          [
+            state.authLoading && state.authMethodActive === "phone"
+              ? el("span", { class: "auth-spinner" })
+              : null,
+            state.authLoading && state.authMethodActive === "phone" ? "Sending OTP..." : "Send OTP"
+          ]
+        )
+      );
+    } else {
+      authCard.appendChild(
+        el("div", {
+          class: "sub",
+          style: { fontSize: "12px", textAlign: "center", marginBottom: "4px" },
+          text: `Enter the 6-digit SMS code sent to ${state.otpPhoneE164 || "+255..."}`
+        })
+      );
+
+      const otpInputs = [];
+      const row = el("div", { class: "otp-box-row" });
+      for (let i = 0; i < 6; i++) {
+        const box = el("input", {
+          class: "otp-box",
+          type: "text",
+          inputmode: "numeric",
+          maxlength: "1",
+          id: `otp-digit-${i}`,
+          "aria-label": `OTP digit ${i + 1}`,
+          value: (state.otpDigits && state.otpDigits[i]) || ""
+        });
+        box.addEventListener("input", (e) => {
+          const digits = String(e.target.value || "").replace(/\D/g, "");
+          if (digits.length > 1) {
+            for (let k = 0; k < 6; k++) {
+              const d = digits[k] || "";
+              actions.setOtpDigit(k, d);
+              if (otpInputs[k]) otpInputs[k].value = d;
+            }
+            otpInputs[Math.min(5, digits.length - 1)]?.focus();
+            return;
+          }
+          box.value = digits;
+          actions.setOtpDigit(i, digits);
+          if (digits && i < 5) otpInputs[i + 1]?.focus();
+        });
+        box.addEventListener("keydown", (e) => {
+          if (e.key === "Backspace" && !box.value && i > 0) {
+            otpInputs[i - 1]?.focus();
+          }
+        });
+        box.addEventListener("paste", (e) => {
+          const pasted = (e.clipboardData?.getData("text") || "").replace(/\D/g, "").slice(0, 6);
+          if (pasted.length > 0) {
+            e.preventDefault();
+            for (let k = 0; k < 6; k++) {
+              const d = pasted[k] || "";
+              actions.setOtpDigit(k, d);
+              if (otpInputs[k]) otpInputs[k].value = d;
+            }
+            otpInputs[Math.min(5, pasted.length - 1)]?.focus();
+          }
+        });
+        otpInputs.push(box);
+        row.appendChild(box);
+      }
+      authCard.appendChild(row);
+
+      authCard.appendChild(
+        el(
+          "button",
+          {
+            type: "button",
+            class: "btn btn-gold",
+            style: { width: "100%", minHeight: "48px" },
+            disabled: Boolean(state.authLoading),
+            onClick: () => actions.verifyPhoneOtp()
+          },
+          [
+            state.authLoading && state.authMethodActive === "otp"
+              ? el("span", { class: "auth-spinner" })
+              : null,
+            state.authLoading && state.authMethodActive === "otp" ? "Verifying..." : "Verify OTP"
+          ]
+        )
+      );
+
+      const cooldown = Number(state.otpResendSeconds || 0);
+      authCard.appendChild(
+        el("div", { class: "row", style: { justifyContent: "space-between", marginTop: "8px", gap: "8px" } }, [
+          el("button", {
+            type: "button",
+            class: "btn btn-outline btn-sm",
+            text: "Change Number",
+            onClick: () => actions.resetPhoneOtp()
+          }),
+          el("button", {
+            type: "button",
+            class: "btn btn-outline btn-sm",
+            disabled: cooldown > 0 || Boolean(state.authLoading),
+            text: cooldown > 0 ? `Resend OTP in ${cooldown}s` : "Resend OTP",
+            onClick: () => actions.resendPhoneOtp()
+          })
+        ])
+      );
+    }
+
+    // Invisible reCAPTCHA mount node
+    authCard.appendChild(el("div", { id: "recaptcha-container" }));
+
+    authCard.appendChild(el("div", { class: "auth-divider", text: "OR" }));
+
+    // C) Old Username + Password fallback (DO NOT REMOVE)
     authCard.appendChild(
-      el("p", {
-        class: "sub",
-        style: { fontSize: "11px", marginTop: "10px", textAlign: "center" },
-        text: "Account is saved on this phone only."
+      el("button", {
+        type: "button",
+        class: "auth-fallback-link",
+        text: state.showUsernameLogin ? "Hide Username + Password Login" : "Login with Username + Password",
+        onClick: () => actions.toggleUsernameLogin()
       })
     );
+
+    if (state.showUsernameLogin) {
+      authCard.appendChild(
+        el("input", {
+          class: "input",
+          type: "text",
+          id: "wa-username",
+          placeholder: "Username e.g. testuser1",
+          autocomplete: "username",
+          autocapitalize: "none",
+          autocorrect: "off",
+          style: { marginTop: "8px" }
+        })
+      );
+      authCard.appendChild(
+        el("input", {
+          class: "input",
+          type: "password",
+          id: "wa-pass",
+          placeholder: "Password",
+          autocomplete: "current-password"
+        })
+      );
+      authCard.appendChild(
+        el("div", { class: "row", style: { gap: "8px", marginTop: "8px" } }, [
+          el("button", {
+            type: "button",
+            class: "btn btn-gold",
+            style: { flex: 1, minHeight: "48px" },
+            text: "Create Account",
+            onClick: () =>
+              actions.localCreateAccount(
+                document.getElementById("wa-username")?.value || "",
+                document.getElementById("wa-pass")?.value || ""
+              )
+          }),
+          el("button", {
+            type: "button",
+            class: "btn btn-gold",
+            style: { flex: 1, minHeight: "48px" },
+            text: "Login",
+            onClick: () =>
+              actions.localLogin(
+                document.getElementById("wa-username")?.value || "",
+                document.getElementById("wa-pass")?.value || ""
+              )
+          })
+        ])
+      );
+      authCard.appendChild(
+        el("p", {
+          class: "sub",
+          style: { fontSize: "11px", marginTop: "8px", textAlign: "center" },
+          text: "Fallback username account is saved on this phone."
+        })
+      );
+    }
+
     container.appendChild(authCard);
     return;
   }
 
-  const displayName = state.profile?.name || state.user.displayName || state.user.username || "Member";
+  const displayName = state.profile?.username || state.profile?.name || state.user.displayName || state.user.username || "Member";
+  const myUid = state.user.uid;
   const myRankIdx = (state.leaderboard || []).findIndex(
-    (e) => String(e.username || "").toLowerCase() === String(displayName).toLowerCase()
+    (e) =>
+      (myUid && e.id === myUid) ||
+      String(e.username || "").toLowerCase() === String(displayName).toLowerCase()
   );
   const myEntry = myRankIdx >= 0 ? state.leaderboard[myRankIdx] : null;
-  const slipsCount = Math.max((state.savedSlips || []).length + (state.mySlips || []).length, myEntry?.slips || 0);
-  const winsCount = myEntry?.wins || (state.mySlips || []).filter((s) => String(s.status || "").toUpperCase() === "WON").length;
-  const pointsCount = myEntry?.points || 0;
+  const slipsCount = Math.max((state.savedSlips || []).length + (state.mySlips || []).length, myEntry?.slips || 0, state.profile?.slips || 0);
+  const winsCount = Math.max(myEntry?.wins || 0, state.profile?.wins || 0, (state.mySlips || []).filter((s) => String(s.status || "").toUpperCase() === "WON").length);
+  const pointsCount = Math.max(myEntry?.points || 0, state.profile?.points || 0);
   const rankLabel = myRankIdx >= 0 ? `#${myRankIdx + 1}` : "New";
+  const authMethod = String(state.user.authMethod || state.profile?.authMethod || (state.user.isLocal ? "username" : "google")).toUpperCase();
+  const activeAvatar = state.profilePhoto || state.profile?.photoBase64 || state.profile?.photoURL || state.user.photoURL || "";
 
   const fileInput = el("input", {
     type: "file",
@@ -1534,7 +1863,7 @@ export function renderAccount(container, state, actions) {
     fileInput.value = "";
   });
 
-  const avatarCircle = renderAvatarCircle(displayName, state.profilePhoto || "", 84, "profile-pic-circle");
+  const avatarCircle = renderAvatarCircle(displayName, activeAvatar, 84, "profile-pic-circle");
   avatarCircle.addEventListener("click", () => fileInput.click());
 
   const statsBox = el(
@@ -1571,6 +1900,15 @@ export function renderAccount(container, state, actions) {
           onClick: () => fileInput.click()
         }),
         el("h2", { style: { fontSize: "24px", fontWeight: "900", margin: "6px 0 2px" }, text: displayName }),
+        el("div", { class: "row-wrap", style: { justifyContent: "center", gap: "6px", marginBottom: "4px" } }, [
+          el("span", { class: authMethod === "GOOGLE" ? "badge badge-green" : authMethod === "PHONE" ? "badge badge-gold" : "badge badge-muted", text: authMethod }),
+          state.user.phoneNumber || state.profile?.phone
+            ? el("span", { class: "sub", style: { fontSize: "11px" }, text: state.user.phoneNumber || state.profile?.phone })
+            : null,
+          state.user.email || state.profile?.email
+            ? el("span", { class: "sub", style: { fontSize: "11px" }, text: state.user.email || state.profile?.email })
+            : null
+        ]),
         el("div", { class: "sub", style: { fontSize: "12px" }, text: `Member since: ${formatMemberSinceDate(state.profile?.createdAt)}` })
       ]),
       statsBox,

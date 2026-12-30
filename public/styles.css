@@ -638,3 +638,199 @@ a:hover { text-decoration: underline; }
   .modal-backdrop { align-items: center; }
   .modal-sheet { border-radius: 20px; }
 }
+
+/* ---------- Auth Screen (Google + Phone OTP + Username Fallback) ---------- */
+.auth-brand-top {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+.auth-logo-img {
+  width: 56px;
+  height: 56px;
+  border-radius: 14px;
+  border: 1.5px solid var(--gold-border);
+  object-fit: cover;
+}
+
+.btn-google-white {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 48px;
+  border-radius: 12px;
+  border: 1px solid #d1d5db;
+  background: #ffffff;
+  color: #111827;
+  font-size: 14px;
+  font-weight: 800;
+  cursor: pointer;
+  padding: 0 14px;
+}
+
+.btn-google-white:hover:not(:disabled) { background: #f3f4f6; }
+.btn-google-white:disabled { opacity: 0.65; cursor: not-allowed; }
+
+.google-g-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  background: #f3f4f6;
+  color: #ea4335;
+  font-weight: 900;
+  font-size: 14px;
+  border: 1px solid #e5e7eb;
+}
+
+.auth-divider {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 14px 0;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+}
+
+.auth-divider::before,
+.auth-divider::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--border);
+}
+
+.phone-input-group {
+  display: flex;
+  align-items: stretch;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--card-inner);
+}
+
+.phone-prefix {
+  display: flex;
+  align-items: center;
+  padding: 0 12px;
+  background: #141414;
+  border-right: 1px solid var(--border);
+  color: var(--gold);
+  font-size: 13px;
+  font-weight: 800;
+  white-space: nowrap;
+}
+
+.phone-input-group .input {
+  border: none;
+  border-radius: 0;
+  margin: 0;
+  background: transparent;
+}
+
+.otp-box-row {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 8px;
+  margin: 10px 0 12px;
+}
+
+.otp-box {
+  width: 100%;
+  min-height: 50px;
+  border-radius: 10px;
+  border: 1.5px solid var(--border);
+  background: var(--card-inner);
+  color: var(--text);
+  font-size: 20px;
+  font-weight: 900;
+  text-align: center;
+  outline: none;
+}
+
+.otp-box:focus {
+  border-color: var(--gold);
+  background: #1b180e;
+}
+
+.auth-spinner {
+  display: inline-block;
+  width: 16px;
+  height: 16px;
+  border: 2px solid rgba(245, 197, 66, 0.3);
+  border-top-color: var(--gold);
+  border-radius: 50%;
+  animation: go-spin 0.75s linear infinite;
+  vertical-align: middle;
+  margin-right: 6px;
+}
+
+@keyframes go-spin {
+  to { transform: rotate(360deg); }
+}
+
+.auth-fallback-link {
+  display: block;
+  width: 100%;
+  min-height: 44px;
+  background: none;
+  border: none;
+  color: var(--gold);
+  font-size: 13px;
+  font-weight: 700;
+  text-align: center;
+  cursor: pointer;
+  text-decoration: underline;
+}
+
+/* ---------- Match Statistics Breakdown ---------- */
+.stat-group-label {
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  color: var(--gold);
+  margin: 10px 0 4px;
+  text-transform: uppercase;
+}
+
+.stat-row {
+  padding: 6px 0;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.stat-row:last-child { border-bottom: none; }
+
+.stat-row-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 12px;
+  margin-bottom: 5px;
+}
+
+.stat-val-home { color: var(--gold); font-weight: 800; min-width: 36px; }
+.stat-val-label { color: var(--muted); font-size: 11px; text-align: center; flex: 1; }
+.stat-val-away { color: var(--text); font-weight: 800; min-width: 36px; text-align: right; }
+
+.stat-bar-track {
+  display: flex;
+  height: 5px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: #262626;
+  gap: 2px;
+}
+
+.stat-bar-home { background: var(--gold); height: 100%; }
+.stat-bar-away { background: rgba(255, 255, 255, 0.72); height: 100%; }
+

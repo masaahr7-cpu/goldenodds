@@ -1288,9 +1288,170 @@ private fun LiveMatchDetailSheet(
                 onToggleSelection = onToggleAccaSelection
             )
 
-            if (match.possessionHome != null || match.shotsHome != null) {
-                Spacer(modifier = Modifier.height(4.dp))
-                Text("Live Match Stats", fontWeight = FontWeight.ExtraBold, fontSize = 14.sp, color = GoWhite)
+            var summaryStats by remember(match.fixtureId) { mutableStateOf<Map<String, Pair<Int, Int>>>(emptyMap()) }
+            var loadingStats by remember(match.fixtureId) { mutableStateOf(false) }
+
+            LaunchedEffect(match.fixtureId, match.state) {
+                if (!match.isUpcoming && !match.isManualTanzania) {
+                    loadingStats = true
+                    summaryStats = com.example.data.remote.fetchEspnMatchStatsBreakdown(match.leagueSlug, match.id)
+                    loadingStats = false
+                }
+            }
+
+            fun statPair(key: String, fallbackH: Int?, fallbackA: Int?): Pair<Int, Int>? {
+                summaryStats[key]?.let { return it }
+                return if (fallbackH != null && fallbackA != null) fallbackH to fallbackA else null
+            }
+
+            val possPair = statPair("possessionPct", match.possessionHome, match.possessionAway)
+            val shotsPair = statPair("totalShots", match.shotsHome, match.shotsAway)
+            val sotPair = statPair("shotsOnTarget", match.sotHome, match.sotAway)
+            val foulsPair = statPair("foulsCommitted", match.foulsHome, match.foulsAway)
+            val cornersPair = statPair("wonCorners", match.cornersHome, match.cornersAway)
+            val yellowPair = statPair("yellowCards", match.yellowHome, match.yellowAway)
+            val redPair = statPair("redCards", match.redHome, match.redAway)
+            val offsidesPair = statPair("offsides", match.offsidesHome, match.offsidesAway)
+            val savesPair = statPair("saves", match.savesHome, match.savesAway)
+
+            val attackRows = buildList {
+                shotsPair?.let { add(Triple("Total Shots", it.first, it.second)) }
+                sotPair?.let { add(Triple("Shots on Target", it.first, it.second)) }
+                cornersPair?.let { add(Triple("Corners", it.first, it.second)) }
+                offsidesPair?.let { add(Triple("Offsides", it.first, it.second)) }
+            }
+            val disciplineRows = buildList {
+                foulsPair?.let { add(Triple("Fouls Committed", it.first, it.second)) }
+                yellowPair?.let { add(Triple("Yellow Cards", it.first, it.second)) }
+                redPair?.let { add(Triple("Red Cards", it.first, it.second)) }
+            }
+            val accuracyPair: Pair<Int, Int>? = if (shotsPair != null && sotPair != null && (shotsPair.first > 0 || shotsPair.second > 0)) {
+                val hAcc = if (shotsPair.first > 0) ((sotPair.first * 100f) / shotsPair.first).roundToInt().coerceIn(0, 100) else 0
+                val aAcc = if (shotsPair.second > 0) ((sotPair.second * 100f) / shotsPair.second).roundToInt().coerceIn(0, 100) else 0
+                hAcc to aAcc
+            } else null
+
+            val hasAnyStats = possPair != null || attackRows.isNotEmpty() || disciplineRows.isNotEmpty() || savesPair != null
+
+            Spacer(modifier = Modifier.height(6.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Match Statistics Breakdown", fontWeight = FontWeight.ExtraBold, fontSize = 14.sp, color = GoWhite)
+                BadgeTag(
+                    text = if (loadingStats) "UPDATING" else if (match.isLive) "LIVE STATS" else if (match.isFinished) "FINAL STATS" else "PRE-MATCH",
+                    textColor = if (match.isLive) GoGreen else GoGold
+                )
+            }
+
+            if (hasAnyStats) {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("match_stats_breakdown_card")
+                        .border(1.dp, GoBorder, RoundedCornerShape(14.dp)),
+                    color = GoCardInner,
+                    shape = RoundedCornerShape(14.dp)
+                ) {
+                    Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                        // Legend header
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 6.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(match.homeShort, color = GoGold, fontSize = 11.sp, fontWeight = FontWeight.Black)
+                            Text("COMPARISON", color = GoMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.8.sp)
+                            Text(match.awayShort, color = GoWhite, fontSize = 11.sp, fontWeight = FontWeight.Black)
+                        }
+
+                        if (possPair != null) {
+                            MomentumRow(
+                                leftLabel = "${possPair.first}%",
+                                centerLabel = "Possession",
+                                rightLabel = "${possPair.second}%",
+                                leftValue = possPair.first,
+                                rightValue = possPair.second,
+                                showDivider = attackRows.isNotEmpty() || disciplineRows.isNotEmpty() || savesPair != null
+                            )
+                        }
+
+                        if (attackRows.isNotEmpty()) {
+                            Text(
+                                text = "ATTACK",
+                                color = GoGold,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                letterSpacing = 0.8.sp,
+                                modifier = Modifier.padding(top = 6.dp)
+                            )
+                            attackRows.forEachIndexed { idx, (label, h, a) ->
+                                MomentumRow(
+                                    leftLabel = "$h",
+                                    centerLabel = label,
+                                    rightLabel = "$a",
+                                    leftValue = h,
+                                    rightValue = a,
+                                    showDivider = idx < attackRows.lastIndex || accuracyPair != null || disciplineRows.isNotEmpty() || savesPair != null
+                                )
+                            }
+                            if (accuracyPair != null) {
+                                MomentumRow(
+                                    leftLabel = "${accuracyPair.first}%",
+                                    centerLabel = "Shot Accuracy",
+                                    rightLabel = "${accuracyPair.second}%",
+                                    leftValue = accuracyPair.first,
+                                    rightValue = accuracyPair.second,
+                                    showDivider = disciplineRows.isNotEmpty() || savesPair != null
+                                )
+                            }
+                        }
+
+                        if (disciplineRows.isNotEmpty()) {
+                            Text(
+                                text = "DISCIPLINE",
+                                color = GoGold,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                letterSpacing = 0.8.sp,
+                                modifier = Modifier.padding(top = 6.dp)
+                            )
+                            disciplineRows.forEachIndexed { idx, (label, h, a) ->
+                                MomentumRow(
+                                    leftLabel = "$h",
+                                    centerLabel = label,
+                                    rightLabel = "$a",
+                                    leftValue = h,
+                                    rightValue = a,
+                                    showDivider = idx < disciplineRows.lastIndex || savesPair != null
+                                )
+                            }
+                        }
+
+                        if (savesPair != null) {
+                            Text(
+                                text = "GOALKEEPING",
+                                color = GoGold,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                letterSpacing = 0.8.sp,
+                                modifier = Modifier.padding(top = 6.dp)
+                            )
+                            MomentumRow(
+                                leftLabel = "${savesPair.first}",
+                                centerLabel = "Saves",
+                                rightLabel = "${savesPair.second}",
+                                leftValue = savesPair.first,
+                                rightValue = savesPair.second,
+                                showDivider = false
+                            )
+                        }
+                    }
+                }
+            } else if (loadingStats) {
                 Surface(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1298,38 +1459,31 @@ private fun LiveMatchDetailSheet(
                     color = GoCardInner,
                     shape = RoundedCornerShape(14.dp)
                 ) {
-                    Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)) {
-                        if (match.possessionHome != null && match.possessionAway != null) {
-                            MomentumRow(
-                                leftLabel = "${match.possessionHome}%",
-                                centerLabel = "Possession",
-                                rightLabel = "${match.possessionAway}%",
-                                leftValue = match.possessionHome,
-                                rightValue = match.possessionAway,
-                                showDivider = match.shotsHome != null
-                            )
-                        }
-                        if (match.shotsHome != null && match.shotsAway != null) {
-                            MomentumRow(
-                                leftLabel = "${match.shotsHome}",
-                                centerLabel = "Total Shots",
-                                rightLabel = "${match.shotsAway}",
-                                leftValue = match.shotsHome,
-                                rightValue = match.shotsAway,
-                                showDivider = match.sotHome != null
-                            )
-                        }
-                        if (match.sotHome != null && match.sotAway != null) {
-                            MomentumRow(
-                                leftLabel = "${match.sotHome}",
-                                centerLabel = "Shots On Target",
-                                rightLabel = "${match.sotAway}",
-                                leftValue = match.sotHome,
-                                rightValue = match.sotAway,
-                                showDivider = false
-                            )
-                        }
-                    }
+                    Text(
+                        text = "Loading possession, shots on target, fouls & match stats...",
+                        color = GoSub,
+                        fontSize = 12.sp,
+                        modifier = Modifier.padding(14.dp)
+                    )
+                }
+            } else {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, GoBorder, RoundedCornerShape(14.dp)),
+                    color = GoCardInner,
+                    shape = RoundedCornerShape(14.dp)
+                ) {
+                    Text(
+                        text = if (match.isUpcoming) {
+                            "Detailed match stats (possession, shots on target, fouls, corners) appear live once kickoff begins."
+                        } else {
+                            "Detailed provider stats are not available for this fixture yet."
+                        },
+                        color = GoSub,
+                        fontSize = 12.sp,
+                        modifier = Modifier.padding(14.dp)
+                    )
                 }
             }
         }
