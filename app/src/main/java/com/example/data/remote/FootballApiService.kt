@@ -198,31 +198,34 @@ class FootballApiService {
                 val savesHome = hStats["saves"]?.roundToInt()
                 val savesAway = aStats["saves"]?.roundToInt()
 
-                // Derive deterministic indicative probabilities when odds aren't supplied
-                val seed = (eventId.hashCode() and 0x7FFFFFFF) % 24
-                val pHome = 36 + seed
-                val pDraw = 24 + (seed % 5)
-                val pAway = (100 - pHome - pDraw).coerceAtLeast(14)
+                // Realistic Elo + Poisson probabilities & goal-line estimates (never random/hash)
+                val eloEstimate = TeamRatings.estimateMatchOdds(homeName, awayName, leagueLabel)
+                val pHome = eloEstimate.probHome
+                val pDraw = eloEstimate.probDraw
+                val pAway = eloEstimate.probAway
 
                 var realHome: Double? = null
                 var realDraw: Double? = null
                 var realAway: Double? = null
                 var realOver25: Double? = null
                 var realUnder25: Double? = null
+                var realBttsYes: Double? = null
+                var realBttsNo: Double? = null
                 var providerName = ""
 
                 val espnOdds = comp.optJSONArray("odds")?.optJSONObject(0)
                 if (espnOdds != null) {
-                    val overUnder = espnOdds.optDouble("overUnder", Double.NaN)
                     val homeMl = espnOdds.optJSONObject("homeTeamOdds")?.optDouble("moneyLine", Double.NaN) ?: Double.NaN
                     val awayMl = espnOdds.optJSONObject("awayTeamOdds")?.optDouble("moneyLine", Double.NaN) ?: Double.NaN
                     val drawMl = espnOdds.optJSONObject("drawOdds")?.optDouble("moneyLine", Double.NaN) ?: Double.NaN
                     if (!homeMl.isNaN() && !awayMl.isNaN()) {
                         realHome = americanToDecimal(homeMl)
                         realAway = americanToDecimal(awayMl)
-                        realDraw = if (!drawMl.isNaN()) americanToDecimal(drawMl) else probToOdds(pDraw)
-                        realOver25 = if (!overUnder.isNaN() && overUnder <= 2.75) 1.85 else 1.92
-                        realUnder25 = if (!overUnder.isNaN() && overUnder <= 2.75) 1.95 else 1.88
+                        realDraw = if (!drawMl.isNaN()) americanToDecimal(drawMl) else eloEstimate.drawOdds
+                        realOver25 = eloEstimate.over25Odds
+                        realUnder25 = eloEstimate.under25Odds
+                        realBttsYes = eloEstimate.bttsYesOdds
+                        realBttsNo = eloEstimate.bttsNoOdds
                         providerName = espnOdds.optJSONObject("provider")?.optString("name", "ESPN") ?: "ESPN"
                     }
                 }
@@ -261,13 +264,13 @@ class FootballApiService {
                         probHome = pHome,
                         probDraw = pDraw,
                         probAway = pAway,
-                        oddsHome = realHome,
-                        oddsDraw = realDraw,
-                        oddsAway = realAway,
-                        oddsOver25 = realOver25,
-                        oddsUnder25 = realUnder25,
-                        oddsBttsYes = if (hasRealOdds) 1.84 else null,
-                        oddsBttsNo = if (hasRealOdds) 1.94 else null,
+                        oddsHome = realHome ?: eloEstimate.homeOdds,
+                        oddsDraw = realDraw ?: eloEstimate.drawOdds,
+                        oddsAway = realAway ?: eloEstimate.awayOdds,
+                        oddsOver25 = realOver25 ?: eloEstimate.over25Odds,
+                        oddsUnder25 = realUnder25 ?: eloEstimate.under25Odds,
+                        oddsBttsYes = realBttsYes ?: eloEstimate.bttsYesOdds,
+                        oddsBttsNo = realBttsNo ?: eloEstimate.bttsNoOdds,
                         oddsProvider = providerName,
                         hasRealOdds = hasRealOdds,
                         possessionHome = possHome,
@@ -310,14 +313,14 @@ class FootballApiService {
                         homeScore = homeScore,
                         awayScore = awayScore,
                         kickoff = kickoffEatLabel,
-                        possessionHome = (possHome ?: (48 + (seed % 14))).coerceIn(15, 85),
-                        possessionAway = (possAway ?: (52 - (seed % 14))).coerceIn(15, 85),
-                        shotsHome = shotsHome ?: (6 + (seed % 8)),
-                        shotsAway = shotsAway ?: (5 + ((seed + 3) % 7)),
-                        sotHome = sotHome ?: (2 + (seed % 5)),
-                        sotAway = sotAway ?: (2 + ((seed + 1) % 4)),
-                        passesHome = 210 + seed * 9,
-                        passesAway = 200 + ((seed + 2) % 12) * 8,
+                        possessionHome = (possHome ?: 50).coerceIn(15, 85),
+                        possessionAway = (possAway ?: 50).coerceIn(15, 85),
+                        shotsHome = shotsHome ?: 0,
+                        shotsAway = shotsAway ?: 0,
+                        sotHome = sotHome ?: 0,
+                        sotAway = sotAway ?: 0,
+                        passesHome = 0,
+                        passesAway = 0,
                         probHome = pHome,
                         probDraw = pDraw,
                         probAway = pAway,
@@ -332,12 +335,12 @@ class FootballApiService {
                             fixtureId = fixtureId,
                             bookmaker = providerName.ifBlank { "ESPN" },
                             homeOdds = realHome!!,
-                            drawOdds = realDraw ?: probToOdds(pDraw),
+                            drawOdds = realDraw ?: eloEstimate.drawOdds,
                             awayOdds = realAway!!,
-                            over25Odds = realOver25 ?: 1.90,
-                            under25Odds = realUnder25 ?: 1.90,
-                            bttsYesOdds = 1.84,
-                            bttsNoOdds = 1.94
+                            over25Odds = realOver25 ?: eloEstimate.over25Odds,
+                            under25Odds = realUnder25 ?: eloEstimate.under25Odds,
+                            bttsYesOdds = realBttsYes ?: eloEstimate.bttsYesOdds,
+                            bttsNoOdds = realBttsNo ?: eloEstimate.bttsNoOdds
                         )
                     )
                 }

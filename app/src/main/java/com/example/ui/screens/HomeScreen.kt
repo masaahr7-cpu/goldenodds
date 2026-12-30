@@ -509,8 +509,10 @@ fun HomeScreen(
                             }
                             if (fx.status == "LIVE") {
                                 BadgeTag("● ${fx.minute.ifBlank { "LIVE" }}", textColor = GoGold)
-                            } else if (bestOddsRow == null) {
-                                BadgeTag("INDICATIVE ODDS", textColor = GoMuted)
+                            } else if (bestOddsRow != null) {
+                                BadgeTag("LIVE ODDS - ${bestOddsRow.bookmaker.uppercase()}", textColor = GoGreen)
+                            } else {
+                                BadgeTag("ESTIMATED · FORM", textColor = GoMuted)
                             }
                         }
                         Spacer(modifier = Modifier.height(10.dp))
@@ -525,6 +527,16 @@ fun HomeScreen(
                             probAway = fx.probAway,
                             selectedKeys = selectedAccaKeys,
                             onToggleSelection = onToggleAccaSelection
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = if (bestOddsRow != null) {
+                                "Odds by ${bestOddsRow.bookmaker} · Odds for analysis only, check bookmaker before betting"
+                            } else {
+                                "Estimated Odds - Based on Form · Odds for analysis only, check bookmaker before betting"
+                            },
+                            color = GoMuted,
+                            fontSize = 10.sp
                         )
                     }
                 }

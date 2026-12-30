@@ -1,4 +1,4 @@
-const CACHE_NAME = "goldenodds-web-v14";
+const CACHE_NAME = "goldenodds-web-v21";
 const SHELL_ASSETS = [
   "/",
   "/index.html",
@@ -6,6 +6,9 @@ const SHELL_ASSETS = [
   "/config.js",
   "/dom.js",
   "/live-feed.js",
+  "/services/teamRatings.js",
+  "/services/liveScores.js",
+  "/golden-ai.js",
   "/slip-service.js",
   "/views.js",
   "/app.js",
@@ -14,7 +17,8 @@ const SHELL_ASSETS = [
   "/icons/favicon-64.png",
   "/icons/apple-touch-icon.png",
   "/icons/icon-192.png",
-  "/icons/icon-512.png"
+  "/icons/icon-512.png",
+  "/icons/golden-ai-avatar.svg"
 ];
 
 self.addEventListener("install", (event) => {

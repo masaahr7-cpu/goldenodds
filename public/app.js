@@ -17,11 +17,13 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  getDocs,
   initializeFirestore,
   limit,
   onSnapshot,
   orderBy,
   query,
+  runTransaction,
   serverTimestamp,
   setDoc,
   where
@@ -42,7 +44,8 @@ import {
   SLIP_PROXY_BASE_URL
 } from "./config.js";
 import { clear, copyText, el, fmtDate, fmtOdds, fmtTzs, openExternal, showToast } from "./dom.js";
-import { fetchLiveMatches, fetchMatchStatsBreakdown, mapManualFixtureToLive } from "./live-feed.js";
+import { fetchMatchStatsBreakdown, mapManualFixtureToLive } from "./live-feed.js";
+import { fetchApiFootballStats, fetchFixtureRealOdds, getLiveScores, setUseEspn } from "./services/liveScores.js";
 import {
   bookSelectionsViaBackend,
   consumeGuestQuota,
@@ -59,6 +62,8 @@ import {
 import {
   renderAccount,
   renderAdminSystem,
+  renderAiProfileModal,
+  renderCommunity,
   renderCompose,
   renderConverter,
   renderHome,
@@ -67,8 +72,18 @@ import {
   renderMyAccaContent,
   renderMySlips,
   renderPasteSlip,
-  renderTipsters
+  renderTipsters,
+  renderWonSlipZoomModal
 } from "./views.js";
+import {
+  compressWonSlipImage,
+  currentAiSlipDateKey,
+  GOLDEN_AI_AVATAR,
+  GOLDEN_AI_NAME,
+  GOLDEN_AI_UID,
+  pickDailyGoldenAiSlip,
+  settleGoldenAiSlip
+} from "./golden-ai.js";
 
 // Local-only fast auth flag (no Firebase Auth calls when true; Firebase files stay intact)
 const USE_LOCAL_AUTH = true;
@@ -91,11 +106,76 @@ let activeProjectId = String(FIREBASE_CONFIG.projectId || "").trim();
 let activeDatabaseId = String(DATABASE_ID || "").trim();
 let publicListenersAttached = false;
 
+const AI_SLIPS_LOCAL_KEY = "goldenodds_ai_slips";
+const WON_SLIPS_LOCAL_KEY = "goldenodds_won_slips";
+
 function cleanPhotoUrl(raw) {
   const s = String(raw || "").trim();
   if (!s || s.length > 500) return "";
+  if (s === GOLDEN_AI_AVATAR) return s;
   if (!s.startsWith("https://")) return "";
   return s;
+}
+
+function loadLocalAiSlips() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(AI_SLIPS_LOCAL_KEY) || "[]");
+    return Array.isArray(raw) ? raw.filter((s) => s && s.date && Array.isArray(s.matches)) : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveLocalAiSlips(list) {
+  const clean = (Array.isArray(list) ? list : [])
+    .filter((s) => s && s.date && Array.isArray(s.matches))
+    .sort((a, b) => String(b.date).localeCompare(String(a.date)))
+    .slice(0, 30);
+  try {
+    localStorage.setItem(AI_SLIPS_LOCAL_KEY, JSON.stringify(clean));
+  } catch {}
+  return clean;
+}
+
+function loadLocalWonSlips() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(WON_SLIPS_LOCAL_KEY) || "[]");
+    return Array.isArray(raw) ? raw.filter((s) => s && s.id) : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveLocalWonSlips(list) {
+  const clean = (Array.isArray(list) ? list : [])
+    .filter((s) => s && s.id)
+    .sort((a, b) => (Number(b.createdAtMs) || 0) - (Number(a.createdAtMs) || 0))
+    .slice(0, 50);
+  try {
+    localStorage.setItem(WON_SLIPS_LOCAL_KEY, JSON.stringify(clean));
+  } catch {}
+  return clean;
+}
+
+function isAiLeaderboardEntry(e) {
+  return Boolean(e && (e.id === GOLDEN_AI_UID || String(e.username || "").toLowerCase().includes("golden ai")));
+}
+
+function ensureGoldenAiInLeaderboard(entries) {
+  const list = Array.isArray(entries) ? [...entries] : [];
+  if (!list.some(isAiLeaderboardEntry)) {
+    list.push({
+      id: GOLDEN_AI_UID,
+      username: GOLDEN_AI_NAME,
+      photoURL: GOLDEN_AI_AVATAR,
+      photoBase64: "",
+      points: 0,
+      wins: 0,
+      slips: 0,
+      lastActive: new Date().toISOString()
+    });
+  }
+  return list;
 }
 
 function normalizeTzPhone(rawInput) {
@@ -228,19 +308,25 @@ async function syncFirebaseProfileAndLeaderboard(fbUser, methodOverride = "") {
         updatedAt: nowIso
       };
     }
-    await setDoc(pRef, profileData, { merge: true });
-  } catch {}
+    await setDoc(pRef, { ...profileData, isOnline: true, lastActive: serverTimestamp() }, { merge: true });
+    console.log("Firestore write success: profiles/" + uid);
+  } catch (error) {
+    console.error("Firestore write failed: " + (error?.message || error));
+    showToast("Failed to save - Check internet / Firestore Rules");
+  }
 
   try {
     const lRef = doc(db, "leaderboard", uid);
     const lSnap = await getDoc(lRef);
     const existing = lSnap.exists() ? lSnap.data() || {} : null;
     const lbPayload = {
+      uid,
       username: profileData.username,
       points: Math.max(0, Math.round(Number(existing?.points ?? profileData.points) || 0)),
       wins: Math.max(0, Math.round(Number(existing?.wins ?? profileData.wins) || 0)),
       slips: Math.max(0, Math.round(Number(existing?.slips ?? profileData.slips) || 0)),
-      lastActive: nowIso,
+      isOnline: true,
+      lastActive: serverTimestamp(),
       date: nowIso
     };
     const lbPhotoUrl = cleanPhotoUrl(profileData.photoURL || existing?.photoURL || "");
@@ -250,9 +336,108 @@ async function syncFirebaseProfileAndLeaderboard(fbUser, methodOverride = "") {
       lbPayload.photoBase64 = lbPhotoB64;
     }
     await setDoc(lRef, lbPayload, { merge: true });
-  } catch {}
+    console.log("Firestore write success: leaderboard/" + uid);
+  } catch (error) {
+    console.error("Firestore write failed: " + (error?.message || error));
+    showToast("Failed to save - Check internet / Firestore Rules");
+  }
 
   return profileData;
+}
+
+async function updatePresence(isOnline) {
+  const fbUser = fbAuth?.currentUser;
+  if (!db || !fbUser?.uid) return;
+  const uid = fbUser.uid;
+  const onlineFlag = Boolean(isOnline);
+  try {
+    await Promise.all([
+      setDoc(doc(db, "profiles", uid), { isOnline: onlineFlag, lastActive: serverTimestamp() }, { merge: true }),
+      setDoc(doc(db, "leaderboard", uid), { isOnline: onlineFlag, lastActive: serverTimestamp() }, { merge: true })
+    ]);
+  } catch (error) {
+    console.error("Presence update failed: " + (error?.message || error));
+  }
+}
+
+async function syncUserProgressToFirestore({ addPoints = 0, addWins = 0, addSlips = 0, photoBase64 = "" } = {}) {
+  const fbUser = fbAuth?.currentUser;
+  if (!db || !fbUser?.uid) {
+    console.warn("Firestore write failed: Sign in with Google or Phone OTP to sync globally across devices.");
+    showToast("Sign in with Google or Phone OTP to save to Global Ranks");
+    return { ok: false, reason: "no_auth" };
+  }
+  const uid = fbUser.uid;
+  const nowIso = new Date().toISOString();
+  const deltaPts = Math.min(5000, Math.max(-50, Math.round(Number(addPoints) || 0)));
+  const incWins = Math.min(10, Math.max(0, Math.round(Number(addWins) || 0)));
+  const incSlips = Math.min(20, Math.max(0, Math.round(Number(addSlips) || 0)));
+  const displayName = cleanLeaderboardUsername(state.profile?.username || state.profile?.name || deriveAuthUsername(fbUser)) || deriveAuthUsername(fbUser);
+  const photoURL = cleanPhotoUrl(state.profile?.photoURL || fbUser.photoURL || "");
+  const cleanB64 = String(photoBase64 || state.profilePhoto || state.profile?.photoBase64 || "");
+  const safeB64 = cleanB64.startsWith("data:image/") && cleanB64.length <= MAX_PHOTO_CHARS ? cleanB64 : "";
+
+  try {
+    const pRef = doc(db, "profiles", uid);
+    const lRef = doc(db, "leaderboard", uid);
+
+    const result = await runTransaction(db, async (tx) => {
+      const [pSnap, lSnap] = await Promise.all([tx.get(pRef), tx.get(lRef)]);
+      const pEx = pSnap.exists() ? pSnap.data() || {} : {};
+      const lEx = lSnap.exists() ? lSnap.data() || {} : {};
+
+      const prevPts = Math.max(Number(lEx.points) || 0, Number(pEx.points) || 0);
+      const prevWins = Math.max(Number(lEx.wins) || 0, Number(pEx.wins) || 0);
+      const prevSlips = Math.max(Number(lEx.slips) || 0, Number(pEx.slips) || 0);
+
+      const nextPts = Math.min(10000000, Math.max(0, Math.round(prevPts + deltaPts)));
+      const nextWins = Math.min(100000, Math.round(prevWins + incWins));
+      const nextSlips = Math.min(100000, Math.round(prevSlips + incSlips));
+
+      const profilePayload = {
+        uid,
+        username: displayName,
+        email: fbUser.email || pEx.email || "",
+        phone: fbUser.phoneNumber || pEx.phone || "",
+        points: nextPts,
+        wins: nextWins,
+        slips: nextSlips,
+        authMethod: pEx.authMethod || detectAuthMethod(fbUser),
+        isOnline: true,
+        lastActive: serverTimestamp(),
+        updatedAt: nowIso
+      };
+      if (photoURL) profilePayload.photoURL = photoURL;
+      if (safeB64) profilePayload.photoBase64 = safeB64;
+
+      const lbPayload = {
+        uid,
+        username: displayName,
+        points: nextPts,
+        wins: nextWins,
+        slips: nextSlips,
+        isOnline: true,
+        lastActive: serverTimestamp(),
+        date: nowIso
+      };
+      if (photoURL) lbPayload.photoURL = photoURL;
+      if (safeB64) lbPayload.photoBase64 = safeB64;
+
+      tx.set(pRef, profilePayload, { merge: true });
+      tx.set(lRef, lbPayload, { merge: true });
+      return { points: nextPts, wins: nextWins, slips: nextSlips };
+    });
+
+    if (state.profile && state.user?.uid === uid) {
+      state.profile = { ...state.profile, points: result.points, wins: result.wins, slips: result.slips };
+    }
+    console.log("Firestore write success (tx): profiles/" + uid + " & leaderboard/" + uid, result);
+    return { ok: true, ...result };
+  } catch (error) {
+    console.error("Firestore write failed: " + (error?.message || error));
+    showToast("Failed to save - Check internet / Firestore Rules");
+    return { ok: false, error };
+  }
 }
 
 async function applyFirebaseUserToState(fbUser, methodOverride = "", redirectToHome = false) {
@@ -315,7 +500,8 @@ async function applyFirebaseUserToState(fbUser, methodOverride = "", redirectToH
 
 async function initFirebaseClient() {
   try {
-    const { firebaseConfig, databaseId, configured } = await loadFirebaseConfig();
+    const { firebaseConfig, databaseId, useEspn, configured } = await loadFirebaseConfig();
+    setUseEspn(useEspn);
     if (firebaseConfig?.projectId) activeProjectId = String(firebaseConfig.projectId).trim();
     if (databaseId) activeDatabaseId = String(databaseId).trim();
     if (configured && firebaseConfig.apiKey && firebaseConfig.projectId && !fbApp) {
@@ -365,16 +551,47 @@ function cleanLeaderboardUsername(raw) {
     .slice(0, 30);
 }
 
+function normalizeFirestoreLeaderboardDoc(docId, data = {}) {
+  const isAi = docId === GOLDEN_AI_UID || data.uid === GOLDEN_AI_UID || String(data.username || "").toLowerCase().includes("golden ai");
+  const cleanName = isAi ? GOLDEN_AI_NAME : cleanLeaderboardUsername(data.username || docId || "");
+  if (cleanName.length < 2 || (!isAi && isDemoUsername(cleanName))) return null;
+  const rawPhoto = String(data.photoBase64 || "");
+  const photoBase64 = rawPhoto.startsWith("data:image/") && rawPhoto.length <= MAX_PHOTO_CHARS ? rawPhoto : "";
+  const photoURL = isAi ? GOLDEN_AI_AVATAR : cleanPhotoUrl(data.photoURL || "");
+  const rawLast = data.lastActive;
+  const lastActiveStr =
+    typeof rawLast === "string"
+      ? rawLast
+      : rawLast && typeof rawLast.toDate === "function"
+        ? rawLast.toDate().toISOString()
+        : String(data.date || "");
+  return {
+    id: docId,
+    uid: String(data.uid || docId),
+    username: cleanName,
+    photoURL,
+    photoBase64,
+    points: Math.max(0, Math.round(Number(data.points) || 0)),
+    wins: Math.max(0, Math.round(Number(data.wins) || 0)),
+    slips: Math.max(0, Math.round(Number(data.slips) || 0)),
+    isOnline: data.isOnline !== false,
+    lastActive: lastActiveStr
+  };
+}
+
 function sortLeaderboardTop20(entries) {
   return [...(Array.isArray(entries) ? entries : [])]
-    .filter((e) => e && e.username && String(e.username).trim().length >= 2 && !isDemoUsername(e.username))
+    .filter((e) => e && e.username && String(e.username).trim().length >= 2 && (isAiLeaderboardEntry(e) || !isDemoUsername(e.username)))
     .map((e) => {
-      const cleanName = cleanLeaderboardUsername(e.username);
+      const isAi = isAiLeaderboardEntry(e);
+      const cleanName = isAi ? GOLDEN_AI_NAME : cleanLeaderboardUsername(e.username);
       const rawPhoto = String(e.photoBase64 || "");
       const photoBase64 = rawPhoto.startsWith("data:image/") && rawPhoto.length <= MAX_PHOTO_CHARS ? rawPhoto : "";
-      const photoURL = cleanPhotoUrl(e.photoURL || "");
+      const photoURL = isAi ? GOLDEN_AI_AVATAR : cleanPhotoUrl(e.photoURL || "");
+      const docId = String(e.id || e.uid || (isAi ? GOLDEN_AI_UID : safeLeaderboardDocId(cleanName)));
       return {
-        id: e.id || safeLeaderboardDocId(cleanName),
+        id: docId,
+        uid: String(e.uid || docId),
         username: cleanName,
         photoURL,
         photoBase64,
@@ -384,7 +601,7 @@ function sortLeaderboardTop20(entries) {
         lastActive: String(e.lastActive || e.date || "")
       };
     })
-    .filter((e) => e.username.length >= 2 && !isDemoUsername(e.username))
+    .filter((e) => e.username.length >= 2 && (isAiLeaderboardEntry(e) || !isDemoUsername(e.username)))
     .sort((a, b) => (b.points - a.points) || (b.wins - a.wins) || a.username.localeCompare(b.username))
     .slice(0, 20);
 }
@@ -505,7 +722,7 @@ function parseFirestoreLeaderboardDoc(docItem) {
     points: Number.isFinite(points) ? Math.max(0, Math.round(points)) : 0,
     wins: Number.isFinite(wins) ? Math.max(0, Math.round(wins)) : 0,
     slips: Number.isFinite(slips) ? Math.max(0, Math.round(slips)) : 0,
-    lastActive: String(f.lastActive?.stringValue || f.date?.stringValue || "")
+    lastActive: String(f.lastActive?.stringValue || f.lastActive?.timestampValue || f.date?.stringValue || f.date?.timestampValue || "")
   };
 }
 
@@ -543,28 +760,35 @@ function upsertLocalLeaderboardEntry({ username, points = 0, wins = 0, slips = 0
 
 async function fetchGlobalLeaderboard() {
   state.leaderboardLoading = true;
+  state.leaderboardError = "";
   if (state.route === "/ranks" || state.route === "/account") render();
 
-  // 1) Try Vercel serverless API (/api/leaderboard)
-  try {
-    const apiRes = await fetch("/api/leaderboard", { method: "GET", headers: { Accept: "application/json" } });
-    if (apiRes.ok) {
-      const data = await apiRes.json();
-      if (data && data.success && Array.isArray(data.leaderboard)) {
-        state.leaderboard = saveLocalLeaderboard(data.leaderboard);
-        state.leaderboardSource = "global";
-        state.leaderboardLoading = false;
-        if (state.route === "/ranks" || state.route === "/account") render();
-        return state.leaderboard;
-      }
+  // 1) Primary: Direct Firestore SDK query (live global collection — never localStorage)
+  if (db) {
+    try {
+      const q = query(collection(db, "leaderboard"), orderBy("points", "desc"), limit(20));
+      const snap = await getDocs(q);
+      const rows = snap.docs
+        .map((d) => normalizeFirestoreLeaderboardDoc(d.id, d.data() || {}))
+        .filter(Boolean);
+      state.leaderboard = sortLeaderboardTop20(rows);
+      state.leaderboardSource = "global";
+      state.leaderboardError = "";
+      state.leaderboardLoading = false;
+      console.log("Firestore leaderboard loaded:", state.leaderboard.length);
+      if (state.route === "/ranks" || state.route === "/account") render();
+      return state.leaderboard;
+    } catch (error) {
+      console.error("Firestore read failed: " + (error?.message || error));
+      state.leaderboardError = "Could not load Firestore leaderboard: " + (error?.message || "check connection");
     }
-  } catch {}
+  }
 
-  // 2) Fallback: Direct Firestore REST API (no Auth required)
+  // 2) Secondary: Direct Firestore REST API (if SDK not initialized yet)
   const leaderboardUrl = getLeaderboardRestUrl();
   if (leaderboardUrl) {
     try {
-      const fsRes = await fetch(`${leaderboardUrl}?pageSize=100`, {
+      const fsRes = await fetch(`${leaderboardUrl}?pageSize=50`, {
         method: "GET",
         headers: { Accept: "application/json" }
       });
@@ -572,18 +796,21 @@ async function fetchGlobalLeaderboard() {
         const data = await fsRes.json();
         const docs = Array.isArray(data?.documents) ? data.documents : [];
         const parsed = docs.map(parseFirestoreLeaderboardDoc).filter(Boolean);
-        state.leaderboard = saveLocalLeaderboard(parsed);
+        state.leaderboard = sortLeaderboardTop20(parsed);
         state.leaderboardSource = "global";
+        state.leaderboardError = "";
         state.leaderboardLoading = false;
         if (state.route === "/ranks" || state.route === "/account") render();
         return state.leaderboard;
       }
-    } catch {}
+    } catch (error) {
+      console.error("Firestore REST leaderboard failed: " + (error?.message || error));
+    }
   }
 
-  // 3) Offline / failure fallback: localStorage goldenodds_leaderboard
-  state.leaderboard = loadLocalLeaderboard();
-  state.leaderboardSource = "local";
+  // Never fall back to stale localStorage rows when Firestore is the source of truth
+  state.leaderboard = [];
+  state.leaderboardSource = "error";
   state.leaderboardLoading = false;
   if (state.route === "/ranks" || state.route === "/account") render();
   return state.leaderboard;
@@ -934,9 +1161,10 @@ const state = {
   stakeTzs: localDraft.stakeTzs,
   publicSlips: [],
   tipsters: [],
-  leaderboard: loadLocalLeaderboard(),
-  leaderboardSource: "local",
-  leaderboardLoading: false,
+  leaderboard: [],
+  leaderboardSource: "loading",
+  leaderboardLoading: true,
+  leaderboardError: "",
   notifications: [],
   trendingSlips: [],
   manualFixtures: [],
@@ -948,6 +1176,9 @@ const state = {
   liveLoading: false,
   liveUpdatedAt: 0,
   liveOffline: false,
+  liveSource: "",
+  homeLiveTab: "live",
+  homeLeagueFilter: "All",
   homeSearch: "",
   mySlips: [],
   savedAccas: [],
@@ -999,6 +1230,25 @@ const state = {
   activeStatsMatch: null,
   activeMatchStats: null,
   activeMatchStatsLoading: false,
+  homeSlipTab: "both",
+  onlineProfiles: [],
+  aiSlip: null,
+  aiHistorySlips: loadLocalAiSlips(),
+  wonSlips: [],
+  wonSlipsLoading: true,
+  showShareWonForm: false,
+  wonSlipUploading: false,
+  wonSlipDraft: {
+    bookmaker: "SportyBet",
+    stake: "",
+    wonAmount: "",
+    matches: "",
+    caption: "",
+    imageBase64: ""
+  },
+  openCommentsMap: {},
+  zoomWonSlip: null,
+  leaderboardFilter: "all",
   systemMetrics: null,
   modal: null,
   deferredPrompt: null,
@@ -1017,11 +1267,13 @@ const ROUTE_META = {
   "/live": ["Live Stats — GOLDENODDS", "Today's live football scores across Tanzania, Premier League, La Liga, Serie A, Bundesliga, Champions League, and Africa."],
   "/paste-slip": ["Paste Slip / Weka Code — GOLDENODDS", "Paste any booking link or code across SportyBet TZ, 1xBet TZ, Melbet, BetWinner, MSport, and Betway to inspect legs and convert."],
   "/converter": ["Slip Code Converter — GOLDENODDS", "Convert booking codes cleanly between SportyBet TZ, 1xBet TZ, Melbet, BetWinner, MSport, and Betway."],
-  "/ranks": ["Tipsters & Ranks — GOLDENODDS", "Ranked football tipsters, statistical picks, and Challengers ordered by verified ROI."],
-  "/tipsters": ["Tipsters & Ranks — GOLDENODDS", "Ranked football tipsters, statistical picks, and Challengers ordered by verified ROI."],
+  "/ranks": ["Tipsters & Ranks — GOLDENODDS", "Ranked football tipsters, Golden AI, and Challengers ordered by verified points."],
+  "/tipsters": ["Tipsters & Ranks — GOLDENODDS", "Ranked football tipsters, Golden AI, and Challengers ordered by verified points."],
+  "/community": ["Community Won Slips — GOLDENODDS", "Share and verify real winning betting slips from SportyBet, BetPawa, 1xBet, Melbet, and more."],
+  "/won-slips": ["Community Won Slips — GOLDENODDS", "Share and verify real winning betting slips from SportyBet, BetPawa, 1xBet, Melbet, and more."],
   "/my-slips": ["My Slips — GOLDENODDS", "Your published slips, saved accas, saved pasted slips, favourites, followed tipsters, and history synced with Android."],
   "/compose": ["Compose Slip — GOLDENODDS", "Publish a new football slip live to both Android and Web feeds."],
-  "/account": ["One Account — GOLDENODDS", "Sign in with Email or Google to sync your profile, slips, My Acca, and devices across Android, Web, and iOS."],
+  "/account": ["One Account — GOLDENODDS", "Sign in with Google, Phone OTP, or Username to sync your profile, slips, and leaderboard rank."],
   "/admin/system": ["System Status — GOLDENODDS", "Service status and daily usage metrics."]
 };
 
@@ -1038,6 +1290,7 @@ function parseRoute(pathname) {
     };
   }
   if (clean === "/tipsters") return { route: "/ranks", slipParams: null };
+  if (clean === "/won-slips") return { route: "/community", slipParams: null };
   if (clean === "/login") return { route: state.user ? "/" : "/account", slipParams: null };
   if (ROUTE_META[clean]) return { route: clean, slipParams: null };
   return { route: "/", slipParams: null };
@@ -1107,19 +1360,135 @@ function rebuildLiveMatches() {
 
 async function refreshLive(showMsg = false) {
   state.liveLoading = true;
-  if (showMsg && state.route === "/live") render();
-  const res = await fetchLiveMatches(state.liveDayOffset);
+  if (showMsg && (state.route === "/live" || state.route === "/")) render();
+  const isAdminWriter = Boolean(
+    db &&
+    fbAuth?.currentUser &&
+    state.user &&
+    !state.user.isLocal &&
+    state.user.emailVerified &&
+    ADMIN_EMAILS.has(String(state.user.email || "").toLowerCase())
+  );
+  const res = await getLiveScores({
+    dayOffset: state.liveDayOffset,
+    force: showMsg,
+    firestore: db ? { db, doc, getDoc, setDoc, canWrite: isAdminWriter } : null
+  });
   state.liveApiMatches = res.matches || [];
   state.liveUpdatedAt = res.updatedAt || Date.now();
   state.liveOffline = Boolean(res.isOffline);
+  state.liveSource = res.source || "";
   state.liveLoading = false;
   const slipChanged = rebuildLiveMatches();
+  await ensureAndSettleGoldenAiSlip();
   // Only re-render if user is viewing Live/Home, explicitly hit Refresh, or active slip live score changed
   if (showMsg || state.route === "/live" || state.route === "/" || slipChanged) {
     render();
   }
-  if (showMsg) {
-    showToast(res.isOffline ? "Showing cached live fixtures (offline)." : `Updated ${state.liveMatches.length} matches.`);
+  if (!res.ok) {
+    showToast(res.error || "Live scores unavailable, showing fixtures");
+  } else if (showMsg) {
+    showToast(`Updated ${state.liveMatches.length} matches.`);
+  }
+}
+
+function upsertAiSlipInHistory(aiSlip) {
+  if (!aiSlip || !aiSlip.date) return;
+  const others = (Array.isArray(state.aiHistorySlips) ? state.aiHistorySlips : []).filter((s) => s.date !== aiSlip.date);
+  state.aiHistorySlips = saveLocalAiSlips([aiSlip, ...others]);
+  if (aiSlip.date === currentAiSlipDateKey()) {
+    state.aiSlip = aiSlip;
+  }
+}
+
+async function ensureAndSettleGoldenAiSlip() {
+  const dateKey = currentAiSlipDateKey();
+  const existingLocal = (state.aiHistorySlips || []).find((s) => s.date === dateKey) || state.aiSlip;
+  const canWriteCloud = Boolean(db && fbAuth?.currentUser);
+
+  let active = existingLocal && existingLocal.date === dateKey ? existingLocal : null;
+  if (!active && state.liveMatches.length > 0) {
+    const picked = pickDailyGoldenAiSlip(state.liveMatches, dateKey);
+    if (picked) {
+      active = picked;
+      upsertAiSlipInHistory(active);
+      if (canWriteCloud) {
+        try {
+          await setDoc(doc(db, "aiSlips", dateKey), picked, { merge: true });
+          console.log("Firestore write success: aiSlips/" + dateKey);
+        } catch (error) {
+          console.error("Firestore write failed (aiSlips): " + (error?.message || error));
+        }
+      }
+    }
+  }
+
+  // Ensure Golden AI bot entry exists in global leaderboard so it competes visibly with users
+  if (canWriteCloud && !(state.leaderboard || []).some(isAiLeaderboardEntry)) {
+    try {
+      const aiRef = doc(db, "leaderboard", GOLDEN_AI_UID);
+      const aiSnap = await getDoc(aiRef);
+      if (!aiSnap.exists()) {
+        await setDoc(aiRef, {
+          uid: GOLDEN_AI_UID,
+          username: GOLDEN_AI_NAME,
+          photoURL: GOLDEN_AI_AVATAR,
+          points: 0,
+          wins: 0,
+          slips: 0,
+          isOnline: true,
+          lastActive: serverTimestamp(),
+          date: new Date().toISOString()
+        }, { merge: true });
+        console.log("Firestore write success: leaderboard/" + GOLDEN_AI_UID);
+      }
+    } catch (error) {
+      console.error("Firestore AI seed failed: " + (error?.message || error));
+    }
+  }
+
+  if (active && active.status === "pending" && state.liveMatches.length > 0) {
+    const settled = settleGoldenAiSlip(active, state.liveMatches);
+    if (settled.changed && settled.slip) {
+      active = settled.slip;
+      upsertAiSlipInHistory(active);
+      if (canWriteCloud) {
+        try {
+          await setDoc(doc(db, "aiSlips", dateKey), settled.slip, { merge: true });
+          console.log("Firestore write success (settle): aiSlips/" + dateKey);
+        } catch (error) {
+          console.error("Firestore write failed (aiSlips settle): " + (error?.message || error));
+        }
+      }
+      if (settled.becameSettled && canWriteCloud) {
+        try {
+          const aiRef = doc(db, "leaderboard", GOLDEN_AI_UID);
+          await runTransaction(db, async (tx) => {
+            const snap = await tx.get(aiRef);
+            const ex = snap.exists() ? snap.data() || {} : {};
+            const nextPts = Math.max(0, Math.round((Number(ex.points) || 0) + (Number(settled.pointsDelta) || 0)));
+            const nextWins = Math.round((Number(ex.wins) || 0) + (settled.slip.status === "won" ? 1 : 0));
+            const nextSlips = Math.round((Number(ex.slips) || 0) + 1);
+            tx.set(aiRef, {
+              uid: GOLDEN_AI_UID,
+              username: GOLDEN_AI_NAME,
+              photoURL: GOLDEN_AI_AVATAR,
+              points: nextPts,
+              wins: nextWins,
+              slips: nextSlips,
+              isOnline: true,
+              lastActive: serverTimestamp(),
+              date: new Date().toISOString()
+            }, { merge: true });
+          });
+          console.log("Firestore write success (AI settle tx): leaderboard/" + GOLDEN_AI_UID);
+        } catch (error) {
+          console.error("Firestore AI settle failed: " + (error?.message || error));
+        }
+      }
+    }
+  } else if (active) {
+    state.aiSlip = active;
   }
 }
 
@@ -1374,6 +1743,74 @@ function attachPublicListeners() {
     rebuildLiveMatches();
     render();
   }, () => {});
+
+  // Real-time Online Presence listener (PC + Phone see each other online in <5s)
+  onSnapshot(
+    collection(db, "profiles"),
+    (snap) => {
+      state.onlineProfiles = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+      if (state.route === "/" || state.route === "/ranks") render();
+    },
+    (error) => {
+      console.error("Firestore profiles listener failed: " + (error?.message || error));
+    }
+  );
+
+  // Real-time Global Leaderboard listener (PC + Phone sync within seconds)
+  onSnapshot(
+    query(collection(db, "leaderboard"), orderBy("points", "desc"), limit(20)),
+    (snap) => {
+      const rows = snap.docs
+        .map((d) => normalizeFirestoreLeaderboardDoc(d.id, d.data() || {}))
+        .filter(Boolean);
+      state.leaderboard = sortLeaderboardTop20(rows);
+      state.leaderboardSource = "global";
+      state.leaderboardError = "";
+      state.leaderboardLoading = false;
+      console.log("Firestore leaderboard sync:", state.leaderboard.length, "entries");
+      if (state.route === "/ranks" || state.route === "/account") render();
+    },
+    (error) => {
+      console.error("Firestore leaderboard listener failed: " + (error?.message || error));
+      state.leaderboardError = "Leaderboard sync error: " + (error?.message || "permission denied");
+      state.leaderboardLoading = false;
+      if (state.route === "/ranks" || state.route === "/account") render();
+    }
+  );
+
+  // Golden AI Daily Slips listener
+  onSnapshot(
+    query(collection(db, "aiSlips"), orderBy("date", "desc"), limit(30)),
+    (snap) => {
+      const docs = snap.docs.map((d) => ({ date: d.id, ...d.data() }));
+      if (docs.length > 0) {
+        state.aiHistorySlips = saveLocalAiSlips(docs);
+        const todayKey = currentAiSlipDateKey();
+        const matchToday = docs.find((s) => s.date === todayKey);
+        if (matchToday) state.aiSlip = matchToday;
+        if (state.route === "/" || state.modal === "ai-profile") render();
+      }
+    },
+    (error) => {
+      console.error("Firestore aiSlips listener failed: " + (error?.message || error));
+    }
+  );
+
+  // Community Won Slips feed listener (Firestore is source of truth)
+  onSnapshot(
+    query(collection(db, "wonSlips"), orderBy("createdAtMs", "desc"), limit(50)),
+    (snap) => {
+      state.wonSlips = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+      state.wonSlipsLoading = false;
+      console.log("Firestore wonSlips sync:", state.wonSlips.length);
+      if (state.route === "/community") render();
+    },
+    (error) => {
+      console.error("Firestore wonSlips listener failed: " + (error?.message || error));
+      state.wonSlipsLoading = false;
+      if (state.route === "/community") render();
+    }
+  );
 }
 
 // ---------- Slip & Converter Actions ----------
@@ -1651,6 +2088,179 @@ const actions = {
     state.homeSearch = v;
     render();
   },
+  setHomeSlipTab(tab) {
+    state.homeSlipTab = tab || "both";
+    render();
+  },
+  setLeaderboardFilter(filter) {
+    state.leaderboardFilter = filter || "all";
+    render();
+  },
+  openAiProfile() {
+    state.modal = "ai-profile";
+    renderModal();
+  },
+  toggleShareWonForm() {
+    if (!state.user && !state.showShareWonForm) {
+      showToast("Sign in to share your won slip!");
+      go("/account");
+      return;
+    }
+    state.showShareWonForm = !state.showShareWonForm;
+    render();
+  },
+  setWonSlipDraftField(key, val) {
+    state.wonSlipDraft = { ...(state.wonSlipDraft || {}), [key]: val };
+  },
+  async pickWonSlipImage(file) {
+    try {
+      const dataUrl = await compressWonSlipImage(file);
+      state.wonSlipDraft = { ...(state.wonSlipDraft || {}), imageBase64: dataUrl };
+      showToast("Screenshot compressed & ready.");
+      render();
+    } catch (e) {
+      showToast(e?.message || "Could not process screenshot.");
+    }
+  },
+  async submitWonSlip() {
+    if (!state.user) {
+      showToast("Please sign in first.");
+      go("/account");
+      return;
+    }
+    const d = state.wonSlipDraft || {};
+    const stake = Math.max(0, Math.round(Number(d.stake) || 0));
+    const wonAmount = Math.max(0, Math.round(Number(d.wonAmount) || 0));
+    if (!d.imageBase64) {
+      showToast("Please upload a screenshot of your won slip.");
+      return;
+    }
+    if (wonAmount <= 0) {
+      showToast("Please enter the Won Amount.");
+      return;
+    }
+    state.wonSlipUploading = true;
+    render();
+    const nowMs = Date.now();
+    const slipId = `ws_${nowMs}_${Math.random().toString(36).slice(2, 8)}`;
+    const newSlip = {
+      id: slipId,
+      uid: state.user.uid || state.user.username || "user",
+      username: state.profile?.name || state.user.displayName || state.user.username || "Player",
+      photoURL: cleanPhotoUrl(state.profile?.photoURL || state.user.photoURL || ""),
+      photoBase64: String(state.profilePhoto || "").startsWith("data:image/") && String(state.profilePhoto || "").length <= MAX_PHOTO_CHARS ? state.profilePhoto : "",
+      imageBase64: d.imageBase64,
+      bookmaker: String(d.bookmaker || "SportyBet").slice(0, 30),
+      stake,
+      wonAmount,
+      matches: String(d.matches || "").trim().slice(0, 500),
+      caption: String(d.caption || "").trim().slice(0, 240),
+      likes: 0,
+      likedBy: [],
+      comments: [],
+      verified: false,
+      createdAt: new Date(nowMs).toISOString(),
+      createdAtMs: nowMs
+    };
+
+    if (!db || state.user.isLocal || !fbAuth?.currentUser) {
+      state.wonSlipUploading = false;
+      console.error("Firestore write failed (wonSlips): User must be signed in with Google or Phone OTP.");
+      showToast("Sign in with Google or Phone OTP to post to Community!");
+      return;
+    }
+    try {
+      await setDoc(doc(db, "wonSlips", slipId), newSlip);
+      console.log("Firestore write success: wonSlips/" + slipId);
+      state.wonSlipUploading = false;
+      state.showShareWonForm = false;
+      state.wonSlipDraft = { bookmaker: "SportyBet", stake: "", wonAmount: "", matches: "", caption: "", imageBase64: "" };
+      showToast("Won slip posted to Community!");
+      render();
+    } catch (error) {
+      state.wonSlipUploading = false;
+      console.error("Firestore write failed (wonSlips): " + (error?.message || error));
+      showToast("Failed to save - Check internet / Firestore Rules");
+      render();
+    }
+  },
+  async toggleLikeWonSlip(slip) {
+    if (!state.user || !fbAuth?.currentUser || !db) {
+      showToast("Sign in with Google or Phone OTP to like won slips.");
+      return;
+    }
+    const myUid = fbAuth.currentUser.uid;
+    const curLiked = Array.isArray(slip.likedBy) ? [...slip.likedBy] : [];
+    const idx = curLiked.indexOf(myUid);
+    if (idx >= 0) curLiked.splice(idx, 1);
+    else curLiked.push(myUid);
+    try {
+      await setDoc(doc(db, "wonSlips", slip.id), { likedBy: curLiked, likes: curLiked.length }, { merge: true });
+      console.log("Firestore write success (like): wonSlips/" + slip.id);
+    } catch (error) {
+      console.error("Firestore write failed (like): " + (error?.message || error));
+      showToast("Failed to save - Check internet / Firestore Rules");
+    }
+  },
+  toggleWonComments(slipId) {
+    state.openCommentsMap = { ...(state.openCommentsMap || {}), [slipId]: !state.openCommentsMap?.[slipId] };
+    render();
+  },
+  async addWonSlipComment(slipId, text) {
+    if (!state.user || !fbAuth?.currentUser || !db) {
+      showToast("Sign in with Google or Phone OTP to comment.");
+      return;
+    }
+    const cleanTxt = String(text || "").trim().slice(0, 240);
+    if (!cleanTxt) return;
+    const target = (state.wonSlips || []).find((s) => s.id === slipId);
+    if (!target) return;
+    const comment = {
+      uid: fbAuth.currentUser.uid,
+      username: state.profile?.name || state.user.displayName || state.user.username || "Player",
+      text: cleanTxt,
+      createdAt: new Date().toISOString()
+    };
+    const nextComments = [...(Array.isArray(target.comments) ? target.comments : []), comment].slice(-50);
+    try {
+      await setDoc(doc(db, "wonSlips", slipId), { comments: nextComments }, { merge: true });
+      console.log("Firestore write success (comment): wonSlips/" + slipId);
+    } catch (error) {
+      console.error("Firestore write failed (comment): " + (error?.message || error));
+      showToast("Failed to save - Check internet / Firestore Rules");
+    }
+  },
+  openWonSlipZoom(slip) {
+    state.zoomWonSlip = slip;
+    state.modal = "won-slip-zoom";
+    renderModal();
+  },
+  async adminVerifyWonSlip(slip) {
+    const isAdmin = state.user && !state.user.isLocal && ADMIN_EMAILS.has(String(state.user.email || "").toLowerCase());
+    if (!isAdmin) return;
+    const nextVal = !slip.verified;
+    state.wonSlips = saveLocalWonSlips((state.wonSlips || []).map((s) => (s.id === slip.id ? { ...s, verified: nextVal } : s)));
+    render();
+    if (db) {
+      try {
+        await setDoc(doc(db, "wonSlips", slip.id), { verified: nextVal }, { merge: true });
+        showToast(nextVal ? "Marked as Verified ✅" : "Verification removed.");
+      } catch {}
+    }
+  },
+  async adminDeleteWonSlip(slip) {
+    const myUid = state.user?.uid || state.user?.username || "";
+    const isAdmin = state.user && !state.user.isLocal && ADMIN_EMAILS.has(String(state.user.email || "").toLowerCase());
+    if (!isAdmin && (!myUid || slip.uid !== myUid)) return;
+    state.wonSlips = saveLocalWonSlips((state.wonSlips || []).filter((s) => s.id !== slip.id));
+    render();
+    if (db && !state.user?.isLocal) {
+      try {
+        await deleteDoc(doc(db, "wonSlips", slip.id));
+        showToast("Won slip deleted.");
+      } catch {}
+    }
+  },
   setLiveDay(off) {
     state.liveDayOffset = off;
     refreshLive(false);
@@ -1661,6 +2271,23 @@ const actions = {
   },
   setLiveLeague(name) {
     state.liveLeagueFilter = name;
+    render();
+  },
+  setHomeLiveTab(tab) {
+    const nextTab = ["live", "today", "tomorrow", "all"].includes(tab) ? tab : "live";
+    const targetOffset = nextTab === "tomorrow" ? 1 : 0;
+    const dayChanged = targetOffset !== state.liveDayOffset;
+    state.homeLiveTab = nextTab;
+    if (dayChanged) {
+      state.liveDayOffset = targetOffset;
+      render();
+      refreshLive(false);
+    } else {
+      render();
+    }
+  },
+  setHomeLeagueFilter(name) {
+    state.homeLeagueFilter = name || "All";
     render();
   },
 
@@ -2248,19 +2875,26 @@ const actions = {
         tipsterId: state.user.uid,
         tipsterName,
         title: `${slip.bookmakerName} · ${slip.code}`,
-        status: "PENDING",
+        status: slipWon ? "WON" : "PENDING",
         totalOdds,
         stakeTzs: stake,
         isSlipOfDay: false,
+        isAi: false,
+        approved: true,
         bookmakerCode: slip.code,
         legsCount: (slip.legs || []).length,
         createdAt: serverTimestamp()
       });
+      console.log("Firestore write success: slips (saved pasted slip)");
       logHistory("save_slip", `Saved ${slip.bookmakerName} ${slip.code}`, `${(slip.legs || []).length} legs · ${totalOdds.toFixed(2)}x`);
-      showToast("Saved to My Slips & Leaderboard!");
+      const syncPts = slipWon ? winPoints : 10;
+      const syncWins = slipWon ? 1 : 0;
+      await syncUserProgressToFirestore({ addPoints: syncPts, addWins: syncWins, addSlips: 1 });
+      showToast(`Saved to My Slips & Leaderboard! (+${syncPts} pts)`);
       render();
-    } catch {
-      showToast("Saved locally. Cloud sync failed — please retry.");
+    } catch (error) {
+      console.error("Firestore write failed: " + (error?.message || error));
+      showToast("Failed to save - Check internet / Firestore Rules");
     }
   },
   refreshLeaderboard: fetchGlobalLeaderboard,
@@ -2278,13 +2912,21 @@ const actions = {
     );
     if (state.user.isLocal) {
       saveLocalUserData(state.user.uid);
+      render();
+      const res = await submitLeaderboardWin({ username, points, wins: 1, date: new Date().toISOString() });
+      showToast(
+        res.ok
+          ? `WIN posted! ${username} earned +${points} pts globally.`
+          : `WIN saved locally (+${points} pts) — sign in with Google/Phone to sync globally.`
+      );
+      return;
     }
     render();
-    const res = await submitLeaderboardWin({ username, points, wins: 1, date: new Date().toISOString() });
+    const res = await syncUserProgressToFirestore({ addPoints: points, addWins: 1, addSlips: 0 });
     showToast(
       res.ok
         ? `WIN posted! ${username} earned +${points} pts globally.`
-        : `WIN saved locally (+${points} pts) — will sync when online.`
+        : `Cloud sync failed — please retry.`
     );
   },
   downloadPastedSlip(slip) {
@@ -2373,16 +3015,20 @@ const actions = {
         status: "PENDING",
         totalOdds: odds,
         isSlipOfDay: isAdmin ? Boolean(isSotd) : false,
+        isAi: false,
         approved: true,
         legs: [{ home, away, league, market, selection: pick, odds }],
         bookingCodes: codeSb ? { sportybet_code: codeSb } : {},
         createdAt: serverTimestamp()
       });
+      console.log("Firestore write success: slips (published)");
       logHistory("publish", `Published "${title}"`, `${fmtOdds(odds)}x`);
-      showToast("Slip published live to Android & Web!");
+      await syncUserProgressToFirestore({ addPoints: 10, addWins: 0, addSlips: 1 });
+      showToast("Slip published live (+10 pts on Leaderboard)!");
       go("/");
-    } catch {
-      showToast("Could not publish slip.");
+    } catch (error) {
+      console.error("Firestore write failed: " + (error?.message || error));
+      showToast("Failed to save - Check internet / Firestore Rules");
     }
   },
 
@@ -2395,8 +3041,32 @@ const actions = {
     state.modal = "match-stats";
     renderModal();
 
-    if (match.status !== "UPCOMING" && !match.isManualTanzania && match.leagueSlug && match.eventId) {
-      const fresh = await fetchMatchStatsBreakdown(match.leagueSlug, match.eventId);
+    // Lazily load real API-Football bookmaker odds (10-min Firestore oddsCache/{fixtureId} cache)
+    const isAdminWriter = Boolean(
+      db &&
+      fbAuth?.currentUser &&
+      state.user &&
+      !state.user.isLocal &&
+      state.user.emailVerified &&
+      ADMIN_EMAILS.has(String(state.user.email || "").toLowerCase())
+    );
+    fetchFixtureRealOdds(match, db ? { db, doc, getDoc, setDoc, canWrite: isAdminWriter } : null)
+      .then((odds) => {
+        if (odds && state.activeStatsMatch?.fixtureId === match.fixtureId) {
+          match.odds = odds;
+          state.activeStatsMatch = { ...match, odds };
+          renderModal();
+        }
+      })
+      .catch(() => {});
+
+    if (match.status !== "UPCOMING" && !match.isManualTanzania && match.eventId) {
+      const fresh =
+        match.source === "api-football"
+          ? await fetchApiFootballStats(match.eventId)
+          : match.leagueSlug
+          ? await fetchMatchStatsBreakdown(match.leagueSlug, match.eventId)
+          : null;
       if (state.activeStatsMatch?.fixtureId === match.fixtureId) {
         if (fresh) {
           state.activeMatchStats = fresh;
@@ -2593,8 +3263,9 @@ const actions = {
       const session = { username: key, displayName, loggedInAt: Date.now() };
       saveLocalSession(session);
       applyLocalSessionToState(session);
+      console.warn("Firestore write failed: Username-only account has no Firebase Auth token. Sign in with Google or Phone OTP for global PC/Phone sync.");
       fetchGlobalLeaderboard();
-      showToast(`Welcome, ${displayName}`);
+      showToast(`Welcome, ${displayName} (use Google/Phone for global sync)`);
       render();
     } catch {
       state.authError = "Could not create account on this browser.";
@@ -2669,8 +3340,9 @@ const actions = {
       const session = { username: key, displayName, loggedInAt: Date.now() };
       saveLocalSession(session);
       applyLocalSessionToState(session);
+      console.warn("Firestore write failed: Username-only login has no Firebase Auth token. Sign in with Google or Phone OTP for global PC/Phone sync.");
       fetchGlobalLeaderboard();
-      showToast(`Welcome, ${displayName}`);
+      showToast(`Welcome, ${displayName} (use Google/Phone for global sync)`);
       render();
     } catch {
       state.authError = "Could not verify password on this browser.";
@@ -2682,6 +3354,7 @@ const actions = {
     resetRecaptcha();
     otpConfirmationResult = null;
     if (fbAuth?.currentUser) {
+      try { await updatePresence(false); } catch {}
       try { await signOut(fbAuth); } catch {}
     }
     // Clear session ONLY — keep goldenodds_users fallback account saved!
@@ -2738,7 +3411,7 @@ function updateHeaderAndNav() {
     if (avatar) {
       clear(avatar);
       const activeHeaderPhoto = state.profilePhoto || state.profile?.photoURL || state.user.photoURL || "";
-      if (activeHeaderPhoto && (activeHeaderPhoto.startsWith("data:image/") || activeHeaderPhoto.startsWith("https://"))) {
+      if (activeHeaderPhoto && (activeHeaderPhoto === GOLDEN_AI_AVATAR || activeHeaderPhoto.startsWith("data:image/") || activeHeaderPhoto.startsWith("https://"))) {
         const img = document.createElement("img");
         img.src = activeHeaderPhoto;
         img.alt = nm;
@@ -2887,6 +3560,10 @@ function renderModal() {
     }
   } else if (state.modal === "match-stats") {
     renderMatchStatsModal(sheet, state, actions);
+  } else if (state.modal === "won-slip-zoom") {
+    renderWonSlipZoomModal(sheet, state, actions);
+  } else if (state.modal === "ai-profile") {
+    renderAiProfileModal(sheet, state, actions);
   }
 }
 
@@ -2907,6 +3584,7 @@ function render() {
     else if (state.route === "/paste-slip") renderPasteSlip(frag, state, actions);
     else if (state.route === "/converter") renderConverter(frag, state, actions);
     else if (state.route === "/ranks") renderTipsters(frag, state, actions);
+    else if (state.route === "/community") renderCommunity(frag, state, actions);
     else if (state.route === "/my-slips") renderMySlips(frag, state, actions);
     else if (state.route === "/compose") renderCompose(frag, state, actions);
     else if (state.route === "/admin/system") renderAdminSystem(frag, state, actions);
@@ -3062,11 +3740,58 @@ function init() {
   initFirebaseClient().finally(() => {
     attachPublicListeners();
     fetchGlobalLeaderboard();
+    if (fbAuth?.currentUser) updatePresence(true);
   });
   refreshLive(false);
   liveRefreshTimer = setInterval(() => {
-    if (document.visibilityState === "visible" && navigator.onLine) refreshLive(false);
-  }, 30000);
+    if (document.visibilityState === "visible" && navigator.onLine) {
+      refreshLive(false);
+      if (fbAuth?.currentUser) updatePresence(true);
+    }
+  }, 60000);
+
+  // Presence lifecycle: online on return, offline on tab close / hide
+  window.addEventListener("pagehide", () => { if (fbAuth?.currentUser) updatePresence(false); });
+  window.addEventListener("beforeunload", () => { if (fbAuth?.currentUser) updatePresence(false); });
+  document.addEventListener("visibilitychange", () => {
+    if (!fbAuth?.currentUser) return;
+    if (document.visibilityState === "visible") updatePresence(true);
+  });
+
+  // Pull-to-refresh touch gesture at top of scroll
+  let pullStartY = 0;
+  let pulling = false;
+  const pullBar = document.getElementById("pull-refresh-bar");
+  const pullLabel = document.getElementById("pull-refresh-label");
+  document.addEventListener("touchstart", (e) => {
+    if (window.scrollY <= 2 && e.touches && e.touches.length === 1) {
+      pullStartY = e.touches[0].clientY;
+      pulling = true;
+    } else {
+      pulling = false;
+    }
+  }, { passive: true });
+  document.addEventListener("touchmove", (e) => {
+    if (!pulling || !e.touches || !e.touches[0]) return;
+    const dy = e.touches[0].clientY - pullStartY;
+    if (dy > 55 && pullBar) {
+      pullBar.classList.add("visible");
+      if (pullLabel) pullLabel.textContent = dy > 95 ? "Release to refresh" : "Pull to refresh";
+    }
+  }, { passive: true });
+  document.addEventListener("touchend", async (e) => {
+    if (!pulling) return;
+    pulling = false;
+    const endY = e.changedTouches && e.changedTouches[0] ? e.changedTouches[0].clientY : pullStartY;
+    if (endY - pullStartY > 90 && window.scrollY <= 4) {
+      if (pullLabel) pullLabel.textContent = "Refreshing live data...";
+      await Promise.allSettled([refreshLive(true), fetchGlobalLeaderboard()]);
+      if (fbAuth?.currentUser) updatePresence(true);
+    }
+    if (pullBar) {
+      setTimeout(() => pullBar.classList.remove("visible"), 300);
+    }
+  }, { passive: true });
 
   if (initial.slipParams) {
     const b = findBookie(initial.slipParams.bookieKey);

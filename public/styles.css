@@ -834,3 +834,497 @@ a:hover { text-decoration: underline; }
 .stat-bar-home { background: var(--gold); height: 100%; }
 .stat-bar-away { background: rgba(255, 255, 255, 0.72); height: 100%; }
 
+/* ---------- Golden AI Slip of the Day ---------- */
+.slip-switch-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.slip-switch-btn {
+  min-height: 44px;
+  border-radius: 12px;
+  border: 1.5px solid var(--border);
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 800;
+  cursor: pointer;
+  padding: 0 10px;
+}
+
+.slip-switch-btn.active {
+  background: var(--gold-soft);
+  border-color: var(--gold);
+  color: var(--gold);
+}
+
+.card-ai {
+  background: linear-gradient(180deg, #171308 0%, #0d0d0d 100%);
+  border: 1.5px solid rgba(245, 197, 66, 0.55);
+}
+
+.ai-conf-bar {
+  width: 100%;
+  height: 5px;
+  border-radius: 999px;
+  background: #252525;
+  overflow: hidden;
+  margin-top: 5px;
+}
+
+.ai-conf-fill {
+  height: 100%;
+  background: linear-gradient(90deg, #d4a11e, #ffe07d);
+}
+
+.ai-leg-reason {
+  font-size: 11px;
+  color: #cfcfcf;
+  margin-top: 4px;
+  line-height: 1.4;
+}
+
+/* ---------- Community / Won Slips ---------- */
+.won-slip-warn {
+  background: rgba(245, 197, 66, 0.09);
+  border: 1px solid rgba(245, 197, 66, 0.45);
+  border-radius: 10px;
+  padding: 9px 11px;
+  font-size: 11px;
+  color: #f3e6b8;
+  line-height: 1.45;
+  margin: 8px 0;
+}
+
+.won-slip-image {
+  width: 100%;
+  max-height: 360px;
+  object-fit: cover;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  cursor: zoom-in;
+  margin: 8px 0;
+  background: #050505;
+}
+
+.won-amount-strip {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  gap: 8px;
+  background: var(--card-inner);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 10px 12px;
+  margin: 6px 0;
+}
+
+.won-comment-item {
+  padding: 7px 10px;
+  border-radius: 9px;
+  background: #141414;
+  border: 1px solid #232323;
+  font-size: 12px;
+  margin-top: 6px;
+}
+
+.zoom-image-full {
+  width: 100%;
+  max-height: 72vh;
+  object-fit: contain;
+  border-radius: 12px;
+  background: #000;
+}
+
+/* ---------- Can You Beat Golden AI? ---------- */
+.ai-challenge-card {
+  background: linear-gradient(135deg, #1b1506 0%, #0e0e0e 65%);
+  border: 1.5px solid var(--gold);
+  border-radius: 16px;
+  padding: 14px;
+  margin-bottom: 12px;
+}
+
+.ai-challenge-grid {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  gap: 8px;
+  align-items: center;
+  margin-top: 10px;
+}
+
+.ai-vs-pill {
+  font-size: 11px;
+  font-weight: 900;
+  color: #000;
+  background: var(--gold);
+  border-radius: 999px;
+  padding: 4px 8px;
+}
+
+.ai-stat-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.ai-stat-tile {
+  background: var(--card-inner);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 10px;
+  text-align: center;
+}
+
+.wl-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 900;
+}
+
+.wl-chip.win { background: rgba(34, 197, 94, 0.2); color: #4ade80; border: 1px solid rgba(34, 197, 94, 0.45); }
+.wl-chip.loss { background: rgba(239, 68, 68, 0.18); color: #f87171; border: 1px solid rgba(239, 68, 68, 0.45); }
+.lb-row-clickable { cursor: pointer; }
+.lb-row-clickable:hover { border-color: rgba(245, 197, 66, 0.65); }
+
+/* ---------- Online Presence & Live Green Dot ---------- */
+.avatar-presence-wrap {
+  position: relative;
+  display: inline-flex;
+  flex-shrink: 0;
+}
+
+.online-dot {
+  position: absolute;
+  right: -1px;
+  bottom: -1px;
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  background: #22c55e;
+  border: 2px solid #0d0d0d;
+  box-shadow: 0 0 6px rgba(34, 197, 94, 0.75);
+}
+
+.online-dot-inline {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #22c55e;
+  box-shadow: 0 0 5px rgba(34, 197, 94, 0.7);
+  margin-right: 5px;
+  vertical-align: middle;
+}
+
+.online-now-strip {
+  display: flex;
+  gap: 10px;
+  overflow-x: auto;
+  padding: 6px 2px 2px;
+  scrollbar-width: none;
+}
+
+.online-now-strip::-webkit-scrollbar { display: none; }
+
+.online-user-chip {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  min-width: 58px;
+  max-width: 68px;
+  gap: 4px;
+}
+
+.online-user-name {
+  font-size: 10px;
+  font-weight: 700;
+  color: #e5e5e5;
+  max-width: 64px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: center;
+}
+
+/* ---------- Shimmer Loading Skeletons ---------- */
+@keyframes go-shimmer {
+  0% { background-position: -220px 0; }
+  100% { background-position: 220px 0; }
+}
+
+.skeleton {
+  background: linear-gradient(90deg, #171717 25%, #252525 50%, #171717 75%);
+  background-size: 440px 100%;
+  animation: go-shimmer 1.25s ease-in-out infinite;
+  border-radius: 8px;
+}
+
+.skeleton-line {
+  height: 12px;
+  margin-bottom: 8px;
+}
+
+.skeleton-title {
+  height: 18px;
+  width: 58%;
+  margin-bottom: 10px;
+}
+
+.skeleton-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 0;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+}
+
+.skeleton-circle {
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.skeleton-img {
+  width: 100%;
+  height: 180px;
+  border-radius: 12px;
+  margin: 8px 0;
+}
+
+/* ---------- Pull to Refresh Indicator ---------- */
+.pull-refresh-bar {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 0;
+  overflow: hidden;
+  font-size: 12px;
+  font-weight: 800;
+  color: var(--gold);
+  background: rgba(245, 197, 66, 0.08);
+  transition: height 0.2s ease, opacity 0.2s ease;
+  opacity: 0;
+}
+
+.pull-refresh-bar.visible {
+  height: 38px;
+  opacity: 1;
+}
+
+/* ---------- Live Scores Hub (Home & Match Detail) ---------- */
+@keyframes go-pulse-red {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.85); opacity: 1; }
+  50% { box-shadow: 0 0 0 6px rgba(239, 68, 68, 0); opacity: 0.72; }
+}
+
+.live-dot-pulse {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #ef4444;
+  margin-right: 5px;
+  vertical-align: middle;
+  animation: go-pulse-red 1.35s ease-in-out infinite;
+  flex-shrink: 0;
+}
+
+.live-home-tabs {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+  margin: 10px 0 8px;
+}
+
+.live-home-tab {
+  min-height: 44px;
+  border-radius: 11px;
+  border: 1px solid var(--border);
+  background: var(--card-inner);
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 800;
+  cursor: pointer;
+  padding: 0 6px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  white-space: nowrap;
+}
+
+.live-home-tab.active {
+  background: var(--gold-soft);
+  border-color: var(--gold);
+  color: var(--gold);
+}
+
+.live-home-tab.live-tab.active {
+  background: rgba(239, 68, 68, 0.16);
+  border-color: #ef4444;
+  color: #fca5a5;
+}
+
+.league-select-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.league-select {
+  flex: 1;
+  min-height: 44px;
+  border-radius: 11px;
+  border: 1px solid var(--border);
+  background: var(--card-inner);
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 700;
+  padding: 0 12px;
+  outline: none;
+}
+
+.league-select:focus {
+  border-color: var(--gold);
+}
+
+.match-card {
+  width: 100%;
+  text-align: left;
+  background: var(--card-inner);
+  border: 1px solid var(--border);
+  border-radius: 13px;
+  padding: 11px 12px;
+  margin-bottom: 8px;
+  cursor: pointer;
+  color: var(--text);
+  transition: border-color 0.15s ease, transform 0.1s ease;
+}
+
+.match-card:hover { border-color: rgba(245, 197, 66, 0.55); }
+.match-card:active { transform: scale(0.99); }
+.match-card.is-live { border-color: rgba(239, 68, 68, 0.45); }
+
+.match-card-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.match-card-teams {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  gap: 8px;
+}
+
+.match-team {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.match-team.away {
+  flex-direction: row-reverse;
+  text-align: right;
+}
+
+.match-team-name {
+  font-size: 12.5px;
+  font-weight: 800;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.match-team-logo {
+  width: 26px;
+  height: 26px;
+  object-fit: contain;
+  border-radius: 50%;
+  background: #1c1c1c;
+  padding: 2px;
+  flex-shrink: 0;
+}
+
+.match-logo-fallback {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: #232323;
+  border: 1px solid rgba(245, 197, 66, 0.35);
+  color: var(--gold);
+  font-size: 10px;
+  font-weight: 900;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.match-score-box {
+  min-width: 62px;
+  text-align: center;
+  background: #141414;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  padding: 5px 8px;
+  font-size: 13px;
+  font-weight: 900;
+  color: var(--gold);
+}
+
+.match-score-box.live {
+  border-color: rgba(239, 68, 68, 0.55);
+  color: #fff;
+  background: rgba(239, 68, 68, 0.14);
+}
+
+.match-ai-card {
+  margin-top: 10px;
+  background: linear-gradient(180deg, #171308 0%, #101010 100%);
+  border: 1px solid rgba(245, 197, 66, 0.45);
+  border-radius: 13px;
+  padding: 12px;
+}
+
+.ai-prob-bar {
+  display: flex;
+  height: 8px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: #222;
+  margin: 8px 0 6px;
+  gap: 2px;
+}
+
+.ai-prob-seg-home { background: var(--gold); height: 100%; }
+.ai-prob-seg-draw { background: #6b7280; height: 100%; }
+.ai-prob-seg-away { background: #e5e7eb; height: 100%; }
+
+.ai-prob-labels {
+  display: flex;
+  justify-content: space-between;
+  font-size: 10.5px;
+  color: var(--muted);
+  font-weight: 700;
+}
+
+
+
+

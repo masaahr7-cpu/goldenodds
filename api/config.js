@@ -45,6 +45,11 @@ export default function handler(req, res) {
     process.env.VITE_FIREBASE_DATABASE_ID || process.env.FIREBASE_DATABASE_ID || DEFAULT_DATABASE_ID
   ).trim();
 
+  const useEspn = String(process.env.VITE_USE_ESPN ?? "true").trim().toLowerCase() !== "false";
+  const apiFootballConfigured = Boolean(
+    String(process.env.VITE_API_FOOTBALL_KEY || process.env.API_FOOTBALL_KEY || "").trim()
+  );
+
   const configured = Boolean(apiKey && projectId);
 
   return res.status(200).json({
@@ -56,6 +61,8 @@ export default function handler(req, res) {
     messagingSenderId,
     appId,
     measurementId,
-    databaseId
+    databaseId,
+    useEspn,
+    apiFootballConfigured
   });
 }

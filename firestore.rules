@@ -277,20 +277,22 @@ service cloud.firestore {
 
     function isValidLeaderboardEntry(data) {
       return data.keys().hasAll(['username', 'points', 'wins']) &&
-             data.keys().hasOnly(['username', 'photoURL', 'photoBase64', 'points', 'wins', 'slips', 'lastActive', 'date']) &&
+             data.keys().hasOnly(['uid', 'username', 'photoURL', 'photoBase64', 'points', 'wins', 'slips', 'isOnline', 'lastActive', 'date']) &&
+             (!('uid' in data) || (data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128)) &&
              data.username is string && data.username.size() >= 2 && data.username.size() <= 40 &&
              data.points is int && data.points >= 0 && data.points <= 10000000 &&
              data.wins is int && data.wins >= 0 && data.wins <= 100000 &&
              (!('slips' in data) || (data.slips is int && data.slips >= 0 && data.slips <= 100000)) &&
+             (!('isOnline' in data) || data.isOnline is bool) &&
              (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 500)) &&
              (!('photoBase64' in data) || (data.photoBase64 is string && data.photoBase64.size() <= 285000)) &&
-             (!('lastActive' in data) || (data.lastActive is string && data.lastActive.size() <= 40)) &&
-             (!('date' in data) || (data.date is string && data.date.size() <= 40));
+             (!('lastActive' in data) || (data.lastActive is string && data.lastActive.size() <= 40) || data.lastActive is timestamp) &&
+             (!('date' in data) || (data.date is string && data.date.size() <= 40) || data.date is timestamp);
     }
 
     function isValidPublicProfile(data) {
       return data.keys().hasAll(['username']) &&
-             data.keys().hasOnly(['uid', 'username', 'email', 'phone', 'photoURL', 'photoBase64', 'points', 'wins', 'slips', 'authMethod', 'createdAt', 'updatedAt']) &&
+             data.keys().hasOnly(['uid', 'username', 'email', 'phone', 'photoURL', 'photoBase64', 'points', 'wins', 'slips', 'authMethod', 'isOnline', 'lastActive', 'createdAt', 'updatedAt']) &&
              data.username is string && data.username.size() >= 2 && data.username.size() <= 40 &&
              (!('uid' in data) || (data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128)) &&
              (!('email' in data) || data.email == null || (data.email is string && data.email.size() <= 120)) &&
@@ -301,8 +303,34 @@ service cloud.firestore {
              (!('wins' in data) || (data.wins is int && data.wins >= 0 && data.wins <= 100000)) &&
              (!('slips' in data) || (data.slips is int && data.slips >= 0 && data.slips <= 100000)) &&
              (!('authMethod' in data) || (data.authMethod is string && data.authMethod in ['google', 'phone', 'username'])) &&
-             (!('createdAt' in data) || (data.createdAt is string && data.createdAt.size() <= 40) || (data.createdAt is timestamp && data.createdAt <= request.time)) &&
-             (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 40) || (data.updatedAt is timestamp && data.updatedAt <= request.time));
+             (!('isOnline' in data) || data.isOnline is bool) &&
+             (!('lastActive' in data) || (data.lastActive is string && data.lastActive.size() <= 40) || data.lastActive is timestamp) &&
+             (!('createdAt' in data) || (data.createdAt is string && data.createdAt.size() <= 40) || data.createdAt is timestamp) &&
+             (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 40) || data.updatedAt is timestamp);
+    }
+
+    function isValidAiSlip(data) {
+      return data.keys().hasAll(['date', 'matches', 'totalOdds', 'confidence', 'status']) &&
+             data.date is string && data.date.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+             data.matches is list && data.matches.size() >= 1 && data.matches.size() <= 6 &&
+             (data.totalOdds is int || data.totalOdds is float) && data.totalOdds >= 1 && data.totalOdds <= 500 &&
+             (data.confidence is int || data.confidence is float) && data.confidence >= 0 && data.confidence <= 100 &&
+             data.status is string && data.status in ['pending', 'won', 'lost'];
+    }
+
+    function isValidWonSlip(data) {
+      return data.keys().hasAll(['uid', 'username', 'imageBase64', 'bookmaker', 'stake', 'wonAmount', 'likes', 'likedBy', 'comments', 'verified', 'createdAtMs']) &&
+             data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 &&
+             data.username is string && data.username.size() >= 1 && data.username.size() <= 40 &&
+             data.imageBase64 is string && data.imageBase64.size() <= 700000 &&
+             data.bookmaker is string && data.bookmaker.size() >= 1 && data.bookmaker.size() <= 40 &&
+             (data.stake is int || data.stake is float) && data.stake >= 0 &&
+             (data.wonAmount is int || data.wonAmount is float) && data.wonAmount > 0 &&
+             data.likes is int && data.likes >= 0 &&
+             data.likedBy is list && data.likedBy.size() <= 500 &&
+             data.comments is list && data.comments.size() <= 100 &&
+             data.verified is bool &&
+             data.createdAtMs is int && data.createdAtMs > 0;
     }
 
     // --- COLLECTIONS ---
@@ -417,24 +445,58 @@ service cloud.firestore {
       allow delete: if isSignedIn() && (request.auth.uid == profileId || isAdmin());
     }
 
-    // Global winning-slip leaderboard (read open; authenticated owner write with delta checks)
+    // Global winning-slip leaderboard (read open; authenticated owner write + Golden AI auto-settlement with delta checks)
     match /leaderboard/{entryId} {
       allow read: if true;
       allow create: if isSignedIn() &&
                        isValidId(entryId) &&
-                       (request.auth.uid == entryId || isAdmin()) &&
+                       (request.auth.uid == entryId || entryId == 'golden-ai-bot' || isAdmin()) &&
                        isValidLeaderboardEntry(incoming()) &&
                        incoming().points <= 5000 &&
                        incoming().wins <= 10;
       allow update: if isSignedIn() &&
                        isValidId(entryId) &&
-                       (request.auth.uid == entryId || isAdmin()) &&
+                       (request.auth.uid == entryId || entryId == 'golden-ai-bot' || isAdmin()) &&
                        isValidLeaderboardEntry(incoming()) &&
-                       incoming().points >= existing().points &&
+                       incoming().points >= 0 &&
                        incoming().wins >= existing().wins &&
-                       incoming().points - existing().points <= 5000 &&
+                       (incoming().points - existing().points) <= 5000 &&
+                       (existing().points - incoming().points) <= 50 &&
                        incoming().wins - existing().wins <= 10;
       allow delete: if isAdmin();
+    }
+
+    // Golden AI daily auto-generated slips (read open; signed-in create/update for auto-generation & settlement)
+    match /aiSlips/{dateKey} {
+      allow read: if true;
+      allow create, update: if isSignedIn() && isValidId(dateKey) && isValidAiSlip(incoming());
+      allow delete: if isAdmin();
+    }
+
+    // Shared odds cache (read open; admin write)
+    match /oddsCache/{cacheId} {
+      allow read: if true;
+      allow create, update, delete: if isAdmin() && isValidId(cacheId);
+    }
+
+    // Community User Won Slips feed (read open; signed-in post, like/comment; owner/admin delete; admin verify)
+    match /wonSlips/{slipId} {
+      allow read: if true;
+      allow create: if isSignedIn() &&
+                       isValidId(slipId) &&
+                       incoming().uid == request.auth.uid &&
+                       incoming().verified == false &&
+                       isValidWonSlip(incoming());
+      allow update: if isSignedIn() &&
+                       isValidId(slipId) &&
+                       (
+                         isAdmin() ||
+                         (
+                           isValidWonSlip(incoming()) &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['likes', 'likedBy', 'comments'])
+                         )
+                       );
+      allow delete: if isSignedIn() && isValidId(slipId) && (existing().uid == request.auth.uid || isAdmin());
     }
 
     // Public slips with bookingCodes map and slip_legs subcollection

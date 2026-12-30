@@ -152,13 +152,17 @@ fun MatchOddsGrid(
     selectedKeys: Set<String>,
     onToggleSelection: (AccaSelection) -> Unit
 ) {
-    val hOdds = oddsRow?.homeOdds ?: probabilityToOdds(probHome)
-    val dOdds = oddsRow?.drawOdds ?: probabilityToOdds(probDraw)
-    val aOdds = oddsRow?.awayOdds ?: probabilityToOdds(probAway)
-    val o25 = oddsRow?.over25Odds ?: 1.90
-    val u25 = oddsRow?.under25Odds ?: 1.90
-    val bYes = oddsRow?.bttsYesOdds ?: 1.85
-    val bNo = oddsRow?.bttsNoOdds ?: 1.92
+    val (homeTeam, awayTeam) = com.example.data.remote.TeamRatings.splitMatchLabel(matchLabel)
+    val est = remember(homeTeam, awayTeam, league) {
+        com.example.data.remote.TeamRatings.estimateMatchOdds(homeTeam, awayTeam, league)
+    }
+    val hOdds = oddsRow?.homeOdds ?: est.homeOdds
+    val dOdds = oddsRow?.drawOdds ?: est.drawOdds
+    val aOdds = oddsRow?.awayOdds ?: est.awayOdds
+    val o25 = oddsRow?.over25Odds ?: est.over25Odds
+    val u25 = oddsRow?.under25Odds ?: est.under25Odds
+    val bYes = oddsRow?.bttsYesOdds ?: est.bttsYesOdds
+    val bNo = oddsRow?.bttsNoOdds ?: est.bttsNoOdds
 
     val row1 = listOf(
         QuickOddsOption("1X2", "1", "1", hOdds),

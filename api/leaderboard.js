@@ -61,9 +61,14 @@ function cleanPhotoBase64(raw) {
   return s;
 }
 
+const GOLDEN_AI_UID = "golden-ai-bot";
+const GOLDEN_AI_NAME = "Golden AI 🤖";
+const GOLDEN_AI_AVATAR = "/icons/golden-ai-avatar.svg";
+
 function cleanPhotoUrl(raw) {
   const s = String(raw || "").trim();
   if (!s || s.length > 500) return "";
+  if (s === GOLDEN_AI_AVATAR) return s;
   if (!s.startsWith("https://")) return "";
   return s;
 }
@@ -71,15 +76,16 @@ function cleanPhotoUrl(raw) {
 function fromFirestoreFields(doc) {
   const f = doc?.fields || {};
   const idPart = String(doc?.name || "").split("/").pop() || "";
-  const username = cleanDisplayUsername(f.username?.stringValue || idPart);
+  const isAi = idPart === GOLDEN_AI_UID || String(f.username?.stringValue || "").toLowerCase().includes("golden ai");
+  const username = isAi ? GOLDEN_AI_NAME : cleanDisplayUsername(f.username?.stringValue || idPart);
   const points = Number(f.points?.integerValue ?? f.points?.doubleValue ?? 0);
   const wins = Number(f.wins?.integerValue ?? f.wins?.doubleValue ?? 0);
   const slips = Number(f.slips?.integerValue ?? f.slips?.doubleValue ?? 0);
   const lastActive = String(f.lastActive?.stringValue || f.date?.stringValue || "");
   const photoBase64 = cleanPhotoBase64(f.photoBase64?.stringValue || "");
-  const photoURL = cleanPhotoUrl(f.photoURL?.stringValue || "");
+  const photoURL = isAi ? GOLDEN_AI_AVATAR : cleanPhotoUrl(f.photoURL?.stringValue || "");
   return {
-    id: idPart || safeDocId(username),
+    id: isAi ? GOLDEN_AI_UID : (idPart || safeDocId(username)),
     username,
     photoURL,
     photoBase64,
@@ -92,7 +98,7 @@ function fromFirestoreFields(doc) {
 
 function sortTop20(entries) {
   return [...entries]
-    .filter((e) => e && e.username && !BLOCKED_DEMO_IDS.has(safeDocId(e.username)))
+    .filter((e) => e && e.username && (e.id === GOLDEN_AI_UID || !BLOCKED_DEMO_IDS.has(safeDocId(e.username))))
     .sort((a, b) => (b.points - a.points) || (b.wins - a.wins) || a.username.localeCompare(b.username))
     .slice(0, 20);
 }

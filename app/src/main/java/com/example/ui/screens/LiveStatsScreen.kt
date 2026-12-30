@@ -1109,18 +1109,21 @@ private fun LiveMatchDetailSheet(
     onToggleAccaSelection: (AccaSelection) -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val oddsRow = remember(match) {
+    val est = remember(match.homeName, match.awayName, match.leagueName) {
+        com.example.data.remote.TeamRatings.estimateMatchOdds(match.homeName, match.awayName, match.leagueName)
+    }
+    val oddsRow = remember(match, est) {
         if (match.hasRealOdds && match.oddsHome != null && match.oddsAway != null) {
             OddsComparisonEntity(
                 fixtureId = match.fixtureId,
-                bookmaker = match.oddsProvider.ifBlank { "ESPN" },
+                bookmaker = match.oddsProvider.ifBlank { "Bet365" },
                 homeOdds = match.oddsHome,
-                drawOdds = match.oddsDraw ?: probToOddsLocal(match.probDraw),
+                drawOdds = match.oddsDraw ?: est.drawOdds,
                 awayOdds = match.oddsAway,
-                over25Odds = match.oddsOver25 ?: 1.90,
-                under25Odds = match.oddsUnder25 ?: 1.90,
-                bttsYesOdds = match.oddsBttsYes ?: 1.85,
-                bttsNoOdds = match.oddsBttsNo ?: 1.92
+                over25Odds = match.oddsOver25 ?: est.over25Odds,
+                under25Odds = match.oddsUnder25 ?: est.under25Odds,
+                bttsYesOdds = match.oddsBttsYes ?: est.bttsYesOdds,
+                bttsNoOdds = match.oddsBttsNo ?: est.bttsNoOdds
             )
         } else null
     }
@@ -1271,7 +1274,7 @@ private fun LiveMatchDetailSheet(
                     color = GoWhite
                 )
                 BadgeTag(
-                    text = if (match.hasRealOdds) match.oddsProvider.uppercase() else "INDICATIVE ODDS",
+                    text = if (match.hasRealOdds) "LIVE ODDS - ${match.oddsProvider.ifBlank { "BET365" }.uppercase()}" else "ESTIMATED · FORM",
                     textColor = if (match.hasRealOdds) GoGreen else GoGold
                 )
             }
@@ -1286,6 +1289,15 @@ private fun LiveMatchDetailSheet(
                 probAway = match.probAway,
                 selectedKeys = selectedAccaKeys,
                 onToggleSelection = onToggleAccaSelection
+            )
+            Text(
+                text = if (match.hasRealOdds) {
+                    "Odds by ${match.oddsProvider.ifBlank { "Bet365" }} via API-Football · Odds for analysis only, check bookmaker before betting"
+                } else {
+                    "Estimated Odds - Based on Form · Odds for analysis only, check bookmaker before betting"
+                },
+                color = GoMuted,
+                fontSize = 10.sp
             )
 
             var summaryStats by remember(match.fixtureId) { mutableStateOf<Map<String, Pair<Int, Int>>>(emptyMap()) }

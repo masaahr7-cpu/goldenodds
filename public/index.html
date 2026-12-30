@@ -70,6 +70,7 @@
       <button class="side-nav-btn" data-nav="/live" type="button"><span>&#9679;</span><span>Live Stats</span></button>
       <button class="side-nav-btn" data-nav="/paste-slip" type="button"><span>&#128203;</span><span>Paste Slip</span></button>
       <button class="side-nav-btn" data-nav="/converter" type="button"><span>&#8646;</span><span>Converter</span></button>
+      <button class="side-nav-btn" data-nav="/community" type="button"><span>&#127942;</span><span>Won Slips</span></button>
       <button class="side-nav-btn" data-nav="/ranks" type="button"><span>&#9733;</span><span>Tipsters &amp; Ranks</span></button>
       <button class="side-nav-btn" data-nav="/my-slips" type="button"><span>&#9776;</span><span>My Slips</span></button>
       <button class="side-nav-btn" data-nav="/account" type="button"><span>&#128100;</span><span id="side-account-label">Account</span></button>
@@ -116,15 +117,20 @@
         </div>
       </div>
 
+      <div id="pull-refresh-bar" class="pull-refresh-bar" aria-live="polite">
+        <span class="auth-spinner" id="pull-refresh-spinner"></span>
+        <span id="pull-refresh-label">Pull to refresh</span>
+      </div>
       <div id="main-content" class="main-content"></div>
 
       <footer class="footer-legal" style="margin:0 14px 16px;">
         <div><strong>GOLDENODDS</strong> &middot; Read the Game. Beat the Odds. &middot; <strong>18+ Only</strong></div>
-        <div>Play responsibly. Gaming Board of Tanzania (GBT) helpline: <strong>0800 110 051</strong>. Indicative odds are for planning only.</div>
+        <div>Play responsibly. Gaming Board of Tanzania (GBT) helpline: <strong>0800 110 051</strong>. Odds for analysis only, check bookmaker before betting.</div>
         <div style="margin-top:6px;">
           <a href="/live" data-nav="/live">Live Stats</a>
           <a href="/paste-slip" data-nav="/paste-slip">Paste Slip</a>
           <a href="/converter" data-nav="/converter">Converter</a>
+          <a href="/community" data-nav="/community">Won Slips</a>
           <a href="/ranks" data-nav="/ranks">Ranks</a>
           <a href="/my-slips" data-nav="/my-slips">My Slips</a>
         </div>
@@ -145,7 +151,7 @@
   <!-- Mobile Floating Bottom Navigation -->
   <nav class="bottom-nav" aria-label="Bottom navigation">
     <button class="nav-btn" data-nav="/" type="button"><span class="ico">&#8962;</span><span>Home</span></button>
-    <button class="nav-btn" data-nav="/live" type="button"><span class="ico">&#9679;</span><span>Live</span></button>
+    <button class="nav-btn" data-nav="/community" type="button"><span class="ico">&#127942;</span><span>Community</span></button>
     <button class="nav-compose-fab" data-nav="/compose" type="button" aria-label="Compose slip">+</button>
     <button class="nav-btn" data-nav="/ranks" type="button"><span class="ico">&#9733;</span><span>Ranks</span></button>
     <button class="nav-btn" data-nav="/account" type="button"><span class="ico">&#128100;</span><span>Account</span></button>

@@ -1,5 +1,6 @@
 // Real-time public football scoreboard fetcher with offline cache & EAT dates.
 import { eatDateKey, LEAGUE_ORDER } from "./config.js";
+import { estimateMatchOdds } from "./services/teamRatings.js";
 
 const FEED_LEAGUES = [
   ["eng.1", "Premier League"],
@@ -8,6 +9,8 @@ const FEED_LEAGUES = [
   ["ger.1", "Bundesliga"],
   ["fra.1", "Ligue 1"],
   ["uefa.champions", "Champions League"],
+  ["tan.1", "Tanzania"],
+  ["ken.1", "Kenya"],
   ["uefa.europa", "Europa League"],
   ["ned.1", "Eredivisie"],
   ["por.1", "Primeira Liga"],
@@ -23,31 +26,8 @@ const FEED_LEAGUES = [
   ["gha.1", "Ghana"]
 ];
 
-function deterministicHash(str) {
-  let h = 2166136261;
-  for (let i = 0; i < str.length; i++) {
-    h ^= str.charCodeAt(i);
-    h = Math.imul(h, 16777619);
-  }
-  return Math.abs(h);
-}
-
-function buildIndicativeOdds(id, home, away) {
-  const h = deterministicHash(`${id}|${home}|${away}`);
-  const r = (min, max, shift) => {
-    const t = ((h >> shift) & 255) / 255;
-    return Number((min + t * (max - min)).toFixed(2));
-  };
-  return {
-    o1: r(1.45, 3.35, 0),
-    ox: r(2.85, 3.95, 4),
-    o2: r(1.75, 4.95, 8),
-    over25: r(1.55, 2.35, 12),
-    under25: r(1.55, 2.35, 16),
-    bttsYes: r(1.58, 2.25, 20),
-    bttsNo: r(1.62, 2.30, 22),
-    indicative: true
-  };
+function buildEstimatedOdds(home, away, league) {
+  return estimateMatchOdds(home, away, league);
 }
 
 function eatKickoffLabel(iso) {
@@ -123,7 +103,7 @@ function parseScoreboard(json, slug, leagueName) {
         status,
         minute: status === "LIVE" ? ev?.status?.displayClock || shortDetail : status === "HT" ? "HT" : "",
         kickoffEat: eatKickoffLabel(ev?.date),
-        odds: buildIndicativeOdds(id, home, away),
+        odds: buildEstimatedOdds(home, away, leagueName),
         stats,
         isManualTanzania: false
       };
@@ -251,7 +231,7 @@ export function mapManualFixtureToLive(doc) {
     status: String(doc.status || "UPCOMING").toUpperCase(),
     minute: doc.minute || "",
     kickoffEat: doc.kickoff || "Today",
-    odds: buildIndicativeOdds(doc.fixtureId || doc.id || "tz", doc.home || "", doc.away || ""),
+    odds: buildEstimatedOdds(doc.home || "", doc.away || "", "Tanzania"),
     isManualTanzania: true
   };
 }

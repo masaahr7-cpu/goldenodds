@@ -65,15 +65,18 @@ export async function loadFirebaseConfig() {
         measurementId: envCfg.measurementId || remote?.measurementId || ""
       };
       const databaseId = remote?.databaseId || DATABASE_ID;
+      const useEspn = remote?.useEspn !== false;
       return {
         firebaseConfig: merged,
         databaseId,
+        useEspn,
         configured: Boolean(merged.apiKey && merged.projectId)
       };
     }
   } catch {}
 
-  return { firebaseConfig: envCfg, databaseId: DATABASE_ID, configured: false };
+  const envUseEspn = String(metaEnv.VITE_USE_ESPN ?? "true").toLowerCase() !== "false";
+  return { firebaseConfig: envCfg, databaseId: DATABASE_ID, useEspn: envUseEspn, configured: false };
 }
 
 export const SLIP_PROXY_BASE_URL = "https://us-central1-com-aistudio-goldenodds-a18ed.cloudfunctions.net";
