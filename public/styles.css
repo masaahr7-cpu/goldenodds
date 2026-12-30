@@ -1325,6 +1325,296 @@ a:hover { text-decoration: underline; }
   font-weight: 700;
 }
 
+/* ---------- Live Match Chat & Battle Chat ---------- */
+.detail-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  margin: 10px 0;
+}
+
+.detail-tab-btn {
+  min-height: 44px;
+  border-radius: 11px;
+  border: 1px solid var(--border);
+  background: var(--card-inner);
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 800;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+
+.detail-tab-btn.active {
+  background: var(--gold-soft);
+  border-color: var(--gold);
+  color: var(--gold);
+}
+
+.chat-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  background: #0d0d0d;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 10px;
+}
+
+.chat-header-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.chat-scroll {
+  max-height: 290px;
+  min-height: 150px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 4px 2px;
+}
+
+.chat-msg {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  background: #141414;
+  border: 1px solid #222;
+  border-radius: 12px;
+  padding: 8px 10px;
+}
+
+.chat-msg.is-mine {
+  border-color: rgba(245, 197, 66, 0.45);
+  background: rgba(245, 197, 66, 0.06);
+}
+
+.chat-msg-body {
+  flex: 1;
+  min-width: 0;
+}
+
+.chat-msg-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 2px;
+}
+
+.chat-msg-text {
+  font-size: 13px;
+  line-height: 1.4;
+  word-break: break-word;
+  color: #f3f4f6;
+}
+
+.chat-msg-text.is-reaction {
+  font-size: 24px;
+  line-height: 1.15;
+}
+
+.chat-del-btn {
+  background: transparent;
+  border: none;
+  color: #9ca3af;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  padding: 4px 6px;
+  min-width: 32px;
+  min-height: 28px;
+}
+
+.chat-del-btn:hover { color: #f87171; }
+
+.chat-reactions-row {
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  padding: 2px 0;
+  scrollbar-width: none;
+}
+
+.chat-reactions-row::-webkit-scrollbar { display: none; }
+
+.chat-react-btn {
+  flex: 1;
+  min-width: 44px;
+  min-height: 40px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: #171717;
+  font-size: 18px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: transform 0.1s ease, border-color 0.15s ease;
+}
+
+.chat-react-btn:hover {
+  border-color: var(--gold);
+  background: rgba(245, 197, 66, 0.12);
+}
+
+.chat-react-btn:active { transform: scale(0.94); }
+
+.chat-input-row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.chat-input-row .input {
+  flex: 1;
+  margin: 0;
+  min-height: 44px;
+}
+
+/* ---------- Home Polls ---------- */
+.poll-card {
+  background: linear-gradient(135deg, #171308 0%, #0e0e0e 70%);
+  border: 1px solid rgba(245, 197, 66, 0.5);
+  border-radius: 16px;
+  padding: 14px;
+  margin-bottom: 12px;
+}
+
+.poll-btn-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.poll-vote-btn {
+  min-height: 46px;
+  border-radius: 12px;
+  border: 1.5px solid var(--border);
+  background: #161616;
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 900;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+
+.poll-vote-btn.yes:hover,
+.poll-vote-btn.yes.picked {
+  border-color: #22c55e;
+  background: rgba(34, 197, 94, 0.18);
+  color: #86efac;
+}
+
+.poll-vote-btn.no:hover,
+.poll-vote-btn.no.picked {
+  border-color: #ef4444;
+  background: rgba(239, 68, 68, 0.18);
+  color: #fca5a5;
+}
+
+.poll-bar-track {
+  display: flex;
+  height: 12px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: #232323;
+  margin: 10px 0 6px;
+  gap: 2px;
+}
+
+.poll-bar-yes {
+  background: linear-gradient(90deg, #16a34a, #22c55e);
+  height: 100%;
+  transition: width 0.25s ease;
+}
+
+.poll-bar-no {
+  background: linear-gradient(90deg, #dc2626, #ef4444);
+  height: 100%;
+  transition: width 0.25s ease;
+}
+
+.poll-stats-row {
+  display: flex;
+  justify-content: space-between;
+  font-size: 11.5px;
+  font-weight: 800;
+}
+
+/* ---------- Tipster Battles ---------- */
+.battle-hero-card {
+  background: linear-gradient(135deg, #1d1505 0%, #0e0e0e 70%);
+  border: 1.5px solid var(--gold);
+  border-radius: 16px;
+  padding: 14px;
+  margin-bottom: 12px;
+}
+
+.battle-meta-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  margin-top: 10px;
+}
+
+.battle-meta-pill {
+  background: #141414;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 7px 6px;
+  text-align: center;
+}
+
+.battle-invite-box {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  background: #111;
+  border: 1px dashed rgba(245, 197, 66, 0.55);
+  border-radius: 11px;
+  padding: 8px 10px;
+  margin-top: 10px;
+}
+
+.battle-rank-row {
+  display: grid;
+  grid-template-columns: 32px 34px 1fr auto auto;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 10px;
+  border-radius: 11px;
+  background: #141414;
+  border: 1px solid var(--border);
+  margin-top: 6px;
+}
+
+.battle-rank-row.is-top {
+  border-color: rgba(245, 197, 66, 0.7);
+  background: rgba(245, 197, 66, 0.08);
+}
+
+.quick-entertainment-strip {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+
 
 
 

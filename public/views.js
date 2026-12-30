@@ -466,6 +466,33 @@ export function renderHome(container, state, actions) {
   // Real-time Online Now strip (PC + Phone see each other instantly)
   container.appendChild(renderOnlineNowSection(state));
 
+  // Quick Entertainment shortcuts (Tipster Battles + Polls)
+  container.appendChild(
+    el("div", { class: "quick-entertainment-strip" }, [
+      el("button", {
+        type: "button",
+        class: "btn btn-gold btn-sm",
+        style: { minHeight: "44px", fontWeight: "900" },
+        text: "⚔️ Tipster Battles",
+        onClick: () => actions.go("/battles")
+      }),
+      el("button", {
+        type: "button",
+        class: "btn btn-outline btn-sm",
+        style: { minHeight: "44px", fontWeight: "800" },
+        text: `📊 Live Polls (${(state.polls || []).length})`,
+        onClick: () => {
+          const elPoll = document.getElementById("home-polls-section");
+          if (elPoll) elPoll.scrollIntoView({ behavior: "smooth", block: "center" });
+          else actions.go("/community");
+        }
+      })
+    ])
+  );
+
+  // Live Prediction Polls (Home)
+  container.appendChild(renderPollsSection(state, actions));
+
   // Live Scores Hub with Top Tabs + League Filter + Logo Match Cards
   container.appendChild(renderHomeLiveScoresSection(state, actions));
 
@@ -915,6 +942,50 @@ export function renderMatchStatsModal(sheet, state, actions) {
         el("div", { class: "sub", style: { fontSize: "10px", marginTop: "8px", textAlign: "center" }, text: `${oddsSourceText} · Odds for analysis only, check bookmaker before betting` })
       ])
     );
+  }
+
+  // Tabs directly below odds: [Stats] [Chat 💬]
+  const activeDetailTab = state.matchDetailTab === "chat" ? "chat" : "stats";
+  const matchChatCount = Array.isArray(state.matchChatMessages) ? state.matchChatMessages.length : 0;
+  sheet.appendChild(
+    el("div", { class: "detail-tabs" }, [
+      el("button", {
+        type: "button",
+        class: "detail-tab-btn" + (activeDetailTab === "stats" ? " active" : ""),
+        text: "📊 Match Stats",
+        onClick: () => actions.setMatchDetailTab && actions.setMatchDetailTab("stats")
+      }),
+      el("button", {
+        type: "button",
+        class: "detail-tab-btn" + (activeDetailTab === "chat" ? " active" : ""),
+        text: `Chat 💬${matchChatCount > 0 ? ` (${matchChatCount})` : ""}`,
+        onClick: () => actions.setMatchDetailTab && actions.setMatchDetailTab("chat")
+      })
+    ])
+  );
+
+  if (activeDetailTab === "chat") {
+    const onlineCount = getOnlineProfiles(state).length;
+    sheet.appendChild(
+      renderChatPanel({
+        scrollId: "match-chat-scroll",
+        inputId: "match-chat-input",
+        title: `${homeLabel} vs ${awayLabel} Chat`,
+        messages: state.matchChatMessages || [],
+        onlineCount,
+        currentUid: state.user?.uid || "",
+        isAdmin: isAdminUser(state),
+        canPost: Boolean(state.user && !state.user.isLocal),
+        onSend: (txt) => actions.sendMatchChatMessage && actions.sendMatchChatMessage(txt),
+        onReaction: (emoji) => actions.sendMatchChatMessage && actions.sendMatchChatMessage(emoji),
+        onDelete: (msgId) => actions.deleteMatchChatMessage && actions.deleteMatchChatMessage(msgId),
+        onRequireLogin: () => {
+          actions.closeMatchStats();
+          actions.go("/account");
+        }
+      })
+    );
+    return;
   }
 
   const statRow = (label, pair, suffix = "") => {
@@ -2716,6 +2787,80 @@ export function renderAdminSystem(container, state, actions) {
       ])
     ])
   );
+
+  // Admin Poll Creator & Settler
+  const pollInput = el("input", {
+    type: "text",
+    class: "input",
+    id: "admin-poll-question",
+    maxlength: "200",
+    placeholder: "e.g. Will Arsenal beat Fulham today?",
+    value: state.adminPollDraft || "",
+    onInput: (e) => actions.setAdminPollDraft && actions.setAdminPollDraft(e.target.value)
+  });
+
+  const pollMgr = el("div", { class: "card", style: { marginTop: "12px" } }, [
+    el("h3", { class: "card-title gold", text: "Manage Polls (+20 pts)" }),
+    el("p", { class: "sub", style: { fontSize: "12px", marginBottom: "8px" }, text: "Create a YES/NO poll shown on Home. After the match ends, settle the winning side to reward correct voters +20 points." }),
+    el("div", { class: "row", style: { gap: "6px" } }, [
+      pollInput,
+      el("button", {
+        type: "button",
+        class: "btn btn-gold btn-sm",
+        style: { minHeight: "44px", flexShrink: 0 },
+        text: "Create Poll",
+        onClick: () => {
+          const val = document.getElementById("admin-poll-question")?.value || state.adminPollDraft || "";
+          actions.adminCreatePoll && actions.adminCreatePoll(val);
+        }
+      })
+    ])
+  ]);
+
+  const polls = Array.isArray(state.polls) ? state.polls : [];
+  if (polls.length === 0) {
+    pollMgr.appendChild(el("p", { class: "sub", style: { marginTop: "10px" }, text: "No polls yet. Create one above!" }));
+  } else {
+    polls.forEach((p) => {
+      const yesArr = Array.isArray(p.yes) ? p.yes : [];
+      const noArr = Array.isArray(p.no) ? p.no : [];
+      const isSettled = p.status === "settled";
+      pollMgr.appendChild(
+        el("div", { class: "sub-item", style: { marginTop: "8px", padding: "10px" } }, [
+          el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "6px" } }, [
+            el("strong", { style: { fontSize: "13px" }, text: p.question }),
+            el("span", { class: isSettled ? "badge badge-green" : "badge badge-gold", text: isSettled ? `SETTLED: ${(p.winner || "").toUpperCase()}` : "OPEN" })
+          ]),
+          el("div", { class: "sub", style: { fontSize: "11px", marginTop: "4px" }, text: `YES: ${yesArr.length} votes · NO: ${noArr.length} votes` }),
+          el("div", { class: "row-wrap", style: { gap: "6px", marginTop: "8px" } }, [
+            !isSettled
+              ? el("button", {
+                  type: "button",
+                  class: "btn btn-gold btn-sm",
+                  text: "YES Won (+20)",
+                  onClick: () => actions.adminSettlePoll && actions.adminSettlePoll(p, "yes")
+                })
+              : null,
+            !isSettled
+              ? el("button", {
+                  type: "button",
+                  class: "btn btn-outline btn-sm",
+                  text: "NO Won (+20)",
+                  onClick: () => actions.adminSettlePoll && actions.adminSettlePoll(p, "no")
+                })
+              : null,
+            el("button", {
+              type: "button",
+              class: "btn btn-outline btn-sm",
+              text: "Delete",
+              onClick: () => actions.adminDeletePoll && actions.adminDeletePoll(p.id)
+            })
+          ])
+        ])
+      );
+    });
+  }
+  container.appendChild(pollMgr);
 }
 
 export function renderAccount(container, state, actions) {
@@ -3102,4 +3247,526 @@ export function renderAccount(container, state, actions) {
       ])
     ])
   );
+}
+
+const CHAT_REACTIONS = ["🔥", "😂", "😡", "😱", "👍"];
+
+export function renderChatPanel({
+  scrollId,
+  inputId,
+  title,
+  messages = [],
+  onlineCount = 0,
+  currentUid = "",
+  isAdmin = false,
+  canPost = false,
+  onSend,
+  onReaction,
+  onDelete,
+  onRequireLogin
+}) {
+  const panel = el("div", { class: "chat-panel" });
+
+  // Header bar with online count
+  panel.appendChild(
+    el("div", { class: "chat-header-bar" }, [
+      el("strong", { class: "gold", style: { fontSize: "13px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }, text: title || "Live Chat" }),
+      el("span", { class: "badge badge-green", style: { flexShrink: 0 }, text: `🟢 ${onlineCount} online` })
+    ])
+  );
+
+  // Scrollable message list
+  const scroll = el("div", { class: "chat-scroll", id: scrollId });
+  if (!messages.length) {
+    scroll.appendChild(
+      el("p", {
+        class: "sub",
+        style: { textAlign: "center", margin: "24px 8px", fontSize: "12px" },
+        text: "No messages yet. Start the chat or drop a quick reaction below! 🔥"
+      })
+    );
+  } else {
+    messages.forEach((msg) => {
+      const isMine = Boolean(currentUid) && msg.uid === currentUid;
+      const canDel = isMine || isAdmin;
+      const trimmed = String(msg.text || "").trim();
+      const isReactionOnly = CHAT_REACTIONS.includes(trimmed);
+      scroll.appendChild(
+        el("div", { class: "chat-msg" + (isMine ? " is-mine" : "") }, [
+          renderAvatarCircle(msg.username || "Player", msg.photoURL || "", 30),
+          el("div", { class: "chat-msg-body" }, [
+            el("div", { class: "chat-msg-meta" }, [
+              el("strong", { class: isMine ? "gold" : "", style: { fontSize: "11.5px" }, text: `${msg.username || "Player"}${isMine ? " (You)" : ""}` }),
+              el("div", { style: { display: "flex", alignItems: "center", gap: "4px" } }, [
+                el("span", { class: "muted", style: { fontSize: "10px" }, text: fmtDate(msg.createdAt || msg.createdAtMs) }),
+                canDel
+                  ? el("button", {
+                      type: "button",
+                      class: "chat-del-btn",
+                      title: "Delete message",
+                      text: "×",
+                      onClick: () => onDelete && onDelete(msg.id)
+                    })
+                  : null
+              ])
+            ]),
+            el("div", { class: "chat-msg-text" + (isReactionOnly ? " is-reaction" : ""), text: trimmed })
+          ])
+        ])
+      );
+    });
+  }
+  panel.appendChild(scroll);
+
+  // Quick reactions row
+  panel.appendChild(
+    el(
+      "div",
+      { class: "chat-reactions-row" },
+      CHAT_REACTIONS.map((emoji) =>
+        el("button", {
+          type: "button",
+          class: "chat-react-btn",
+          title: `React ${emoji}`,
+          text: emoji,
+          onClick: () => {
+            if (!canPost) return onRequireLogin && onRequireLogin();
+            onReaction && onReaction(emoji);
+          }
+        })
+      )
+    )
+  );
+
+  // Input + Send (200 char max, no empty messages)
+  if (!canPost) {
+    panel.appendChild(
+      el("button", {
+        type: "button",
+        class: "btn btn-gold btn-sm",
+        style: { width: "100%", minHeight: "44px" },
+        text: "Sign in with Google or Phone OTP to Chat",
+        onClick: () => onRequireLogin && onRequireLogin()
+      })
+    );
+  } else {
+    const input = el("input", {
+      type: "text",
+      id: inputId,
+      class: "input",
+      maxlength: "200",
+      placeholder: "Say something..."
+    });
+    const submit = () => {
+      const val = String(input.value || "").trim();
+      if (!val) {
+        showToast("Type a message first.");
+        return;
+      }
+      input.value = "";
+      onSend && onSend(val.slice(0, 200));
+    };
+    input.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        submit();
+      }
+    });
+    panel.appendChild(
+      el("div", { class: "chat-input-row" }, [
+        input,
+        el("button", {
+          type: "button",
+          class: "btn btn-gold btn-sm",
+          style: { minHeight: "44px", padding: "0 16px", flexShrink: 0 },
+          text: "Send",
+          onClick: submit
+        })
+      ])
+    );
+  }
+
+  return panel;
+}
+
+export function renderPollsSection(state, actions) {
+  const wrap = el("div", { id: "home-polls-section" });
+  const polls = Array.isArray(state.polls) ? state.polls : [];
+  const myUid = state.user?.uid || "";
+
+  if (polls.length === 0) {
+    wrap.appendChild(
+      el("div", { class: "poll-card" }, [
+        el("div", { class: "row", style: { alignItems: "center", justifyContent: "space-between", gap: "8px" } }, [
+          el("span", { class: "badge badge-gold", text: "LIVE POLL · +20 PTS" }),
+          el("span", { class: "badge badge-muted", text: "SOON" })
+        ]),
+        el("div", { style: { fontSize: "14px", fontWeight: "800", marginTop: "8px" }, text: "Daily match polls coming up!" }),
+        el("p", { class: "sub", style: { fontSize: "12px", margin: "4px 0 0" }, text: "Vote YES or NO on big matches — correct voters earn +20 leaderboard points when the match ends." })
+      ])
+    );
+    return wrap;
+  }
+
+  polls.slice(0, 3).forEach((poll) => {
+    const yesArr = Array.isArray(poll.yes) ? poll.yes : [];
+    const noArr = Array.isArray(poll.no) ? poll.no : [];
+    const total = yesArr.length + noArr.length;
+    const yesPct = total > 0 ? Math.round((yesArr.length / total) * 100) : 50;
+    const noPct = total > 0 ? 100 - yesPct : 50;
+    const votedYes = Boolean(myUid) && yesArr.includes(myUid);
+    const votedNo = Boolean(myUid) && noArr.includes(myUid);
+    const hasVoted = votedYes || votedNo;
+    const isSettled = poll.status === "settled";
+
+    const card = el("div", { class: "poll-card" }, [
+      el("div", { class: "row", style: { alignItems: "center", justifyContent: "space-between", gap: "6px" } }, [
+        el("span", { class: isSettled ? "badge badge-green" : "badge badge-gold", text: isSettled ? `SETTLED: ${(poll.winner || "").toUpperCase()} WON` : "LIVE POLL · +20 PTS" }),
+        el("span", { class: "sub", style: { fontSize: "11px" }, text: `${total} vote${total === 1 ? "" : "s"}` })
+      ]),
+      el("div", { style: { fontSize: "15px", fontWeight: "900", marginTop: "8px", lineHeight: "1.35" }, text: poll.question }),
+      el("div", { class: "poll-btn-row" }, [
+        el("button", {
+          type: "button",
+          class: "poll-vote-btn yes" + (votedYes ? " picked" : ""),
+          disabled: isSettled || hasVoted,
+          text: `YES${votedYes ? " ✓" : ""}${hasVoted || isSettled ? ` · ${yesPct}%` : ""}`,
+          onClick: () => actions.votePoll && actions.votePoll(poll, "yes")
+        }),
+        el("button", {
+          type: "button",
+          class: "poll-vote-btn no" + (votedNo ? " picked" : ""),
+          disabled: isSettled || hasVoted,
+          text: `NO${votedNo ? " ✓" : ""}${hasVoted || isSettled ? ` · ${noPct}%` : ""}`,
+          onClick: () => actions.votePoll && actions.votePoll(poll, "no")
+        })
+      ]),
+      el("div", { class: "poll-bar-track" }, [
+        el("div", { class: "poll-bar-yes", style: { width: `${yesPct}%` } }),
+        el("div", { class: "poll-bar-no", style: { width: `${noPct}%` } })
+      ]),
+      el("div", { class: "poll-stats-row" }, [
+        el("span", { class: "green", text: `YES ${yesPct}% (${yesArr.length})` }),
+        el("span", { class: "muted", style: { fontSize: "10.5px" }, text: isSettled ? "Winners got +20 pts" : hasVoted ? "Vote locked ✓" : "Vote once" }),
+        el("span", { class: "red", text: `NO ${noPct}% (${noArr.length})` })
+      ])
+    ]);
+    wrap.appendChild(card);
+  });
+  return wrap;
+}
+
+export function renderBattles(container, state, actions) {
+  const battles = Array.isArray(state.battles) ? state.battles : [];
+  const activeId = state.activeBattleId || "";
+  const activeBattle = activeId ? battles.find((b) => b.id === activeId) : null;
+  const myUid = state.user?.uid || "";
+  const admin = isAdminUser(state);
+
+  // Detail view for a specific battle
+  if (activeBattle) {
+    const members = Array.isArray(activeBattle.members) ? activeBattle.members : [];
+    const memberMeta = activeBattle.memberMeta || {};
+    const isMember = Boolean(myUid) && members.includes(myUid);
+    const isCreator = Boolean(myUid) && activeBattle.creatorUid === myUid;
+    const slips = Array.isArray(state.activeBattleSlips) ? state.activeBattleSlips : [];
+    const mySlipCount = slips.filter((s) => s.uid === myUid).length;
+    const maxSlips = Number(activeBattle.entrySlips) || 5;
+    const inviteUrl = `${location.origin}/battles/${encodeURIComponent(activeBattle.id)}`;
+    const tab = state.battleTab === "chat" ? "chat" : state.battleTab === "slips" ? "slips" : "ranking";
+    const battleEnded = activeBattle.status === "ended";
+
+    container.appendChild(
+      el("div", { class: "battle-hero-card" }, [
+        el("div", { class: "row", style: { alignItems: "center", justifyContent: "space-between", gap: "8px" } }, [
+          el("button", { type: "button", class: "btn btn-outline btn-sm", text: "← All Battles", onClick: () => actions.go("/battles") }),
+          el("span", { class: battleEnded ? "badge badge-muted" : "badge badge-green", text: battleEnded ? "ENDED" : "ACTIVE" })
+        ]),
+        el("h2", { class: "section-title gold", style: { marginTop: "10px", marginBottom: "2px" }, text: `⚔️ ${activeBattle.name}` }),
+        el("div", { class: "battle-meta-grid" }, [
+          el("div", { class: "battle-meta-pill" }, [
+            el("div", { class: "gold", style: { fontWeight: "900", fontSize: "15px" }, text: String(members.length) }),
+            el("div", { class: "muted", style: { fontSize: "10px" }, text: "Members" })
+          ]),
+          el("div", { class: "battle-meta-pill" }, [
+            el("div", { style: { fontWeight: "900", fontSize: "15px" }, text: `${maxSlips} slips` }),
+            el("div", { class: "muted", style: { fontSize: "10px" }, text: "Entry Cap" })
+          ]),
+          el("div", { class: "battle-meta-pill" }, [
+            el("div", { style: { fontWeight: "900", fontSize: "12px" }, text: activeBattle.endsAt ? String(activeBattle.endsAt).slice(0, 10) : "Open" }),
+            el("div", { class: "muted", style: { fontSize: "10px" }, text: "Ends" })
+          ])
+        ]),
+        el("div", { class: "battle-invite-box" }, [
+          el("span", { class: "sub", style: { flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontSize: "11px" }, text: inviteUrl }),
+          el("button", {
+            type: "button",
+            class: "btn btn-gold btn-sm",
+            text: "Copy Invite",
+            onClick: () => actions.copyBattleInvite && actions.copyBattleInvite(activeBattle.id)
+          })
+        ]),
+        !isMember && !battleEnded
+          ? el("button", {
+              type: "button",
+              class: "btn btn-gold",
+              style: { width: "100%", marginTop: "10px", minHeight: "46px" },
+              text: "Join This Battle ⚔️",
+              onClick: () => actions.joinBattle && actions.joinBattle(activeBattle.id)
+            })
+          : null,
+        (isCreator || admin) && !battleEnded
+          ? el("button", {
+              type: "button",
+              class: "btn btn-outline btn-sm",
+              style: { width: "100%", marginTop: "8px" },
+              text: "End Battle & Lock Ranking",
+              onClick: () => actions.endBattle && actions.endBattle(activeBattle.id)
+            })
+          : null
+      ])
+    );
+
+    // Tabs: Ranking | Slips | Chat
+    container.appendChild(
+      el("div", { style: { display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: "6px", marginBottom: "10px" } }, [
+        el("button", { type: "button", class: "detail-tab-btn" + (tab === "ranking" ? " active" : ""), text: "🏆 Ranking", onClick: () => actions.setBattleTab && actions.setBattleTab("ranking") }),
+        el("button", { type: "button", class: "detail-tab-btn" + (tab === "slips" ? " active" : ""), text: `🎫 Slips (${slips.length})`, onClick: () => actions.setBattleTab && actions.setBattleTab("slips") }),
+        el("button", { type: "button", class: "detail-tab-btn" + (tab === "chat" ? " active" : ""), text: `💬 Chat (${(state.battleChatMessages || []).length})`, onClick: () => actions.setBattleTab && actions.setBattleTab("chat") })
+      ])
+    );
+
+    if (tab === "ranking") {
+      // Auto-calculate ranking from won slips
+      const boardMap = new Map();
+      members.forEach((uid) => {
+        const meta = memberMeta[uid] || {};
+        boardMap.set(uid, { uid, username: meta.username || "Tipster", photoURL: meta.photoURL || "", points: 0, wins: 0, slips: 0 });
+      });
+      slips.forEach((s) => {
+        const entry = boardMap.get(s.uid) || { uid: s.uid, username: s.username || "Tipster", photoURL: s.photoURL || "", points: 0, wins: 0, slips: 0 };
+        entry.slips += 1;
+        if (s.username && entry.username === "Tipster") entry.username = s.username;
+        if (s.photoURL && !entry.photoURL) entry.photoURL = s.photoURL;
+        if (String(s.status || "").toLowerCase() === "won") {
+          entry.wins += 1;
+          entry.points += Math.max(10, Math.round((Number(s.totalOdds) || 1) * 10));
+        }
+        boardMap.set(s.uid, entry);
+      });
+      const ranking = Array.from(boardMap.values()).sort((a, b) => b.points - a.points || b.wins - a.wins);
+
+      const rankCard = el("div", { class: "card" }, [
+        el("h3", { class: "card-title gold", style: { margin: "0 0 6px" }, text: "Battle Ranking" }),
+        el("p", { class: "sub", style: { fontSize: "11.5px", margin: "0 0 6px" }, text: "Points are auto-calculated from won battle slips (odds × 10, min 10 pts)." })
+      ]);
+      if (ranking.length === 0) {
+        rankCard.appendChild(el("p", { class: "sub", text: "No members yet — copy the invite link to challenge friends!" }));
+      } else {
+        ranking.forEach((r, idx) => {
+          rankCard.appendChild(
+            el("div", { class: "battle-rank-row" + (idx === 0 ? " is-top" : "") }, [
+              el("strong", { class: idx < 3 ? "gold" : "", text: idx === 0 ? "🥇" : idx === 1 ? "🥈" : idx === 2 ? "🥉" : `#${idx + 1}` }),
+              renderAvatarCircle(r.username, r.photoURL, 32),
+              el("div", { style: { minWidth: 0 } }, [
+                el("strong", { style: { display: "block", fontSize: "13px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }, text: `${r.username}${r.uid === myUid ? " (You)" : ""}` }),
+                el("span", { class: "sub", style: { fontSize: "11px" }, text: `${r.wins} wins · ${r.slips}/${maxSlips} slips` })
+              ]),
+              el("strong", { class: "gold", text: `${r.points}` }),
+              el("span", { class: "muted", style: { fontSize: "10px" }, text: "pts" })
+            ])
+          );
+        });
+      }
+      container.appendChild(rankCard);
+    } else if (tab === "slips") {
+      // Post Battle Slip form
+      if (isMember && !battleEnded) {
+        const draft = state.battleSlipDraft || {};
+        const canAddMore = mySlipCount < maxSlips;
+        container.appendChild(
+          el("div", { class: "card" }, [
+            el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", marginBottom: "6px" } }, [
+              el("h3", { class: "card-title gold", style: { margin: 0 }, text: "Post Battle Slip" }),
+              el("span", { class: "badge badge-gold", text: `${mySlipCount}/${maxSlips} used` })
+            ]),
+            canAddMore
+              ? el("div", { style: { display: "flex", flexDirection: "column", gap: "8px" } }, [
+                  el("input", {
+                    type: "text",
+                    class: "input",
+                    id: "battle-slip-title",
+                    maxlength: "120",
+                    placeholder: "e.g. Arsenal Win + Over 1.5 Goals",
+                    value: draft.title || "",
+                    onInput: (e) => actions.setBattleSlipDraftField && actions.setBattleSlipDraftField("title", e.target.value)
+                  }),
+                  el("input", {
+                    type: "number",
+                    step: "0.01",
+                    min: "1.01",
+                    class: "input",
+                    id: "battle-slip-odds",
+                    placeholder: "Total odds (e.g. 2.45)",
+                    value: draft.totalOdds || "",
+                    onInput: (e) => actions.setBattleSlipDraftField && actions.setBattleSlipDraftField("totalOdds", e.target.value)
+                  }),
+                  el("button", {
+                    type: "button",
+                    class: "btn btn-gold",
+                    style: { minHeight: "44px" },
+                    text: "Submit Slip to Battle",
+                    onClick: () => actions.postBattleSlip && actions.postBattleSlip(activeBattle.id)
+                  })
+                ])
+              : el("p", { class: "sub", style: { margin: 0 }, text: `You have posted all ${maxSlips} allowed slips in this battle.` })
+          ])
+        );
+      }
+
+      const slipsCard = el("div", { class: "card" }, [
+        el("h3", { class: "card-title", style: { margin: "0 0 8px" }, text: `Battle Slips (${slips.length})` })
+      ]);
+      if (slips.length === 0) {
+        slipsCard.appendChild(el("p", { class: "sub", text: "No slips posted in this battle yet." }));
+      } else {
+        slips.forEach((s) => {
+          const st = String(s.status || "pending").toLowerCase();
+          const canSettle = (s.uid === myUid || admin) && st === "pending";
+          slipsCard.appendChild(
+            el("div", { class: "sub-item", style: { marginBottom: "8px", padding: "10px" } }, [
+              el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "6px" } }, [
+                el("strong", { style: { fontSize: "13px" }, text: `${s.username || "Tipster"} · ${fmtOdds(s.totalOdds)}x` }),
+                el("span", { class: badgeClass(st.toUpperCase()), text: st.toUpperCase() })
+              ]),
+              el("div", { class: "sub", style: { fontSize: "12px", marginTop: "4px" }, text: s.title }),
+              canSettle
+                ? el("div", { class: "row", style: { gap: "6px", marginTop: "8px" } }, [
+                    el("button", { type: "button", class: "btn btn-gold btn-sm", text: "Mark WON", onClick: () => actions.updateBattleSlipStatus && actions.updateBattleSlipStatus(activeBattle.id, s, "won") }),
+                    el("button", { type: "button", class: "btn btn-outline btn-sm", text: "Mark LOST", onClick: () => actions.updateBattleSlipStatus && actions.updateBattleSlipStatus(activeBattle.id, s, "lost") })
+                  ])
+                : null
+            ])
+          );
+        });
+      }
+      container.appendChild(slipsCard);
+    } else {
+      container.appendChild(
+        renderChatPanel({
+          scrollId: "battle-chat-scroll",
+          inputId: "battle-chat-input",
+          title: `${activeBattle.name} Chat`,
+          messages: state.battleChatMessages || [],
+          onlineCount: getOnlineProfiles(state).length,
+          currentUid: myUid,
+          isAdmin: admin,
+          canPost: Boolean(state.user && !state.user.isLocal),
+          onSend: (txt) => actions.sendBattleChatMessage && actions.sendBattleChatMessage(txt),
+          onReaction: (emoji) => actions.sendBattleChatMessage && actions.sendBattleChatMessage(emoji),
+          onDelete: (msgId) => actions.deleteBattleChatMessage && actions.deleteBattleChatMessage(msgId),
+          onRequireLogin: () => actions.go("/account")
+        })
+      );
+    }
+    return;
+  }
+
+  // Lobby view: list all battles + Create Battle form
+  const draft = state.battleDraft || {};
+  container.appendChild(
+    el("div", { class: "battle-hero-card" }, [
+      el("div", { class: "row", style: { alignItems: "center", justifyContent: "space-between", gap: "8px", flexWrap: "wrap" } }, [
+        el("div", { style: { flex: 1, minWidth: "180px" } }, [
+          el("span", { class: "badge badge-gold", text: "HEAD-TO-HEAD" }),
+          el("h2", { class: "section-title", style: { marginTop: "6px", marginBottom: "2px" }, text: "⚔️ Tipster Battles" }),
+          el("p", { class: "sub", style: { margin: 0 }, text: "Challenge friends with 5 slips, auto-scored leaderboard, invite link & live battle chat." })
+        ]),
+        el("button", {
+          type: "button",
+          class: state.showCreateBattleForm ? "btn btn-outline" : "btn btn-gold",
+          style: { minHeight: "44px" },
+          text: state.showCreateBattleForm ? "Close" : "+ Create Battle",
+          onClick: () => actions.toggleCreateBattleForm && actions.toggleCreateBattleForm()
+        })
+      ])
+    ])
+  );
+
+  if (state.showCreateBattleForm) {
+    container.appendChild(
+      el("div", { class: "card" }, [
+        el("h3", { class: "card-title gold", style: { margin: "0 0 8px" }, text: "Create New Battle" }),
+        el("label", { class: "sub", for: "battle-name-input", text: "Battle Name" }),
+        el("input", {
+          type: "text",
+          class: "input",
+          id: "battle-name-input",
+          maxlength: "80",
+          placeholder: "e.g. Weekend EPL Showdown",
+          value: draft.name || "",
+          onInput: (e) => actions.setBattleDraftField && actions.setBattleDraftField("name", e.target.value)
+        }),
+        el("label", { class: "sub", for: "battle-end-input", style: { display: "block", marginTop: "8px" }, text: "End Date" }),
+        el("input", {
+          type: "date",
+          class: "input",
+          id: "battle-end-input",
+          value: draft.endsAt || "",
+          onInput: (e) => actions.setBattleDraftField && actions.setBattleDraftField("endsAt", e.target.value)
+        }),
+        el("div", { class: "sub-item", style: { marginTop: "8px", fontSize: "12px" }, text: "Entry Rule: 5 slips per member · Points auto-calculated from winning slips · Shareable invite link generated immediately." }),
+        el("button", {
+          type: "button",
+          class: "btn btn-gold",
+          style: { width: "100%", marginTop: "10px", minHeight: "46px" },
+          text: "Launch Battle ⚔️",
+          onClick: () => actions.createBattle && actions.createBattle()
+        })
+      ])
+    );
+  }
+
+  if (battles.length === 0) {
+    container.appendChild(
+      el("div", { class: "card", style: { textAlign: "center", padding: "24px 16px" } }, [
+        el("h3", { class: "card-title gold", text: "No Tipster Battles yet!" }),
+        el("p", { class: "sub", text: "Tap Create Battle to start a 5-slip showdown and share the invite link with friends." })
+      ])
+    );
+    return;
+  }
+
+  battles.forEach((b) => {
+    const members = Array.isArray(b.members) ? b.members : [];
+    const isMember = Boolean(myUid) && members.includes(myUid);
+    const isEnded = b.status === "ended";
+    container.appendChild(
+      el("div", { class: "card" }, [
+        el("div", { class: "row", style: { alignItems: "center", justifyContent: "space-between", gap: "8px" } }, [
+          el("div", { style: { flex: 1, minWidth: 0 } }, [
+            el("strong", { style: { fontSize: "15px", display: "block" }, text: `⚔️ ${b.name}` }),
+            el("div", { class: "sub", style: { fontSize: "11.5px", marginTop: "2px" }, text: `${members.length} members · Entry: ${b.entrySlips || 5} slips · Ends ${b.endsAt ? String(b.endsAt).slice(0, 10) : "Open"}` })
+          ]),
+          el("span", { class: isEnded ? "badge badge-muted" : "badge badge-green", text: isEnded ? "ENDED" : "ACTIVE" })
+        ]),
+        el("div", { class: "row", style: { gap: "6px", marginTop: "10px" } }, [
+          el("button", {
+            type: "button",
+            class: "btn btn-gold btn-sm",
+            style: { flex: 1, minHeight: "42px" },
+            text: isMember ? "Open Battle" : "View / Join",
+            onClick: () => actions.openBattle && actions.openBattle(b.id)
+          }),
+          el("button", {
+            type: "button",
+            class: "btn btn-outline btn-sm",
+            style: { minHeight: "42px" },
+            text: "Copy Link",
+            onClick: () => actions.copyBattleInvite && actions.copyBattleInvite(b.id)
+          })
+        ])
+      ])
+    );
+  });
 }

@@ -13,6 +13,7 @@ import {
 } from "https://www.gstatic.com/firebasejs/10.12.5/firebase-auth.js";
 import {
   addDoc,
+  arrayUnion,
   collection,
   deleteDoc,
   doc,
@@ -63,6 +64,7 @@ import {
   renderAccount,
   renderAdminSystem,
   renderAiProfileModal,
+  renderBattles,
   renderCommunity,
   renderCompose,
   renderConverter,
@@ -1303,6 +1305,19 @@ const state = {
   activeStatsMatch: null,
   activeMatchStats: null,
   activeMatchStatsLoading: false,
+  matchDetailTab: "stats",
+  matchChatMatchId: "",
+  matchChatMessages: [],
+  polls: [],
+  adminPollDraft: "",
+  battles: [],
+  activeBattleId: "",
+  activeBattleSlips: [],
+  battleChatMessages: [],
+  battleTab: "ranking",
+  showCreateBattleForm: false,
+  battleDraft: { name: "", endsAt: "" },
+  battleSlipDraft: { title: "", totalOdds: "" },
   homeSlipTab: "both",
   onlineProfiles: [],
   aiSlip: null,
@@ -1329,6 +1344,9 @@ const state = {
 };
 
 let userUnsubs = [];
+let matchChatUnsub = null;
+let battleSlipsUnsub = null;
+let battleChatUnsub = null;
 let ownDeviceSeen = false;
 let localAccaUpdatedAt = 0;
 let stakeSyncTimer = null;
@@ -1344,6 +1362,7 @@ const ROUTE_META = {
   "/tipsters": ["Tipsters & Ranks — GOLDENODDS", "Ranked football tipsters, Golden AI, and Challengers ordered by verified points."],
   "/community": ["Community Won Slips — GOLDENODDS", "Share and verify real winning betting slips from SportyBet, BetPawa, 1xBet, Melbet, and more."],
   "/won-slips": ["Community Won Slips — GOLDENODDS", "Share and verify real winning betting slips from SportyBet, BetPawa, 1xBet, Melbet, and more."],
+  "/battles": ["Tipster Battles — GOLDENODDS", "Create or join 5-slip tipster battles with live ranking, invite links, and battle chat."],
   "/my-slips": ["My Slips — GOLDENODDS", "Your published slips, saved accas, saved pasted slips, favourites, followed tipsters, and history synced with Android."],
   "/compose": ["Compose Slip — GOLDENODDS", "Publish a new football slip live to both Android and Web feeds."],
   "/account": ["One Account — GOLDENODDS", "Sign in with Google, Phone OTP, or Username to sync your profile, slips, and leaderboard rank."],
@@ -1356,17 +1375,26 @@ function parseRoute(pathname) {
   if (slipMatch) {
     return {
       route: "/paste-slip",
+      battleId: "",
       slipParams: {
         bookieKey: decodeURIComponent(slipMatch[1]),
         code: decodeURIComponent(slipMatch[2]).toUpperCase()
       }
     };
   }
-  if (clean === "/tipsters") return { route: "/ranks", slipParams: null };
-  if (clean === "/won-slips") return { route: "/community", slipParams: null };
-  if (clean === "/login") return { route: state.user ? "/" : "/account", slipParams: null };
-  if (ROUTE_META[clean]) return { route: clean, slipParams: null };
-  return { route: "/", slipParams: null };
+  const battleMatch = clean.match(/^\/battles?\/([^/]+)$/i);
+  if (battleMatch) {
+    return {
+      route: "/battles",
+      battleId: safeId(decodeURIComponent(battleMatch[1])),
+      slipParams: null
+    };
+  }
+  if (clean === "/tipsters") return { route: "/ranks", battleId: "", slipParams: null };
+  if (clean === "/won-slips") return { route: "/community", battleId: "", slipParams: null };
+  if (clean === "/login") return { route: state.user ? "/" : "/account", battleId: "", slipParams: null };
+  if (ROUTE_META[clean]) return { route: clean, battleId: "", slipParams: null };
+  return { route: "/", battleId: "", slipParams: null };
 }
 
 function updateSeoForRoute(route, slipParams) {
@@ -1386,7 +1414,14 @@ function go(path, replace = false) {
   const parsed = parseRoute(path);
   state.route = parsed.route;
   state.slipRouteParams = parsed.slipParams;
+  state.activeBattleId = parsed.battleId || "";
   state.modal = null;
+  detachMatchChatListener();
+  if (parsed.route === "/battles" && parsed.battleId) {
+    attachBattleListeners(parsed.battleId);
+  } else {
+    detachBattleListeners();
+  }
   if (replace) history.replaceState({}, "", path);
   else if (location.pathname !== path) history.pushState({}, "", path);
   updateSeoForRoute(parsed.route, parsed.slipParams);
@@ -1413,6 +1448,12 @@ window.addEventListener("popstate", () => {
   const parsed = parseRoute(location.pathname);
   state.route = parsed.route;
   state.slipRouteParams = parsed.slipParams;
+  state.activeBattleId = parsed.battleId || "";
+  if (parsed.route === "/battles" && parsed.battleId) {
+    attachBattleListeners(parsed.battleId);
+  } else {
+    detachBattleListeners();
+  }
   updateSeoForRoute(parsed.route, parsed.slipParams);
   render();
 });
@@ -1802,6 +1843,81 @@ function attachUserListeners(user) {
 }
 
 // ---------- Public Real-Time Listeners ----------
+function scrollChatToBottom(elId) {
+  requestAnimationFrame(() => {
+    const node = document.getElementById(elId);
+    if (node) node.scrollTop = node.scrollHeight;
+  });
+}
+
+function detachMatchChatListener() {
+  if (matchChatUnsub) {
+    try { matchChatUnsub(); } catch {}
+    matchChatUnsub = null;
+  }
+}
+
+function attachMatchChatListener(matchId) {
+  detachMatchChatListener();
+  if (!db || !matchId) return;
+  const cleanId = safeId(matchId);
+  matchChatUnsub = onSnapshot(
+    query(collection(db, "matchChats", cleanId, "messages"), orderBy("createdAt", "asc"), limit(100)),
+    (snap) => {
+      state.matchChatMessages = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+      if (state.modal === "match-stats") {
+        renderModal();
+        if (state.matchDetailTab === "chat") scrollChatToBottom("match-chat-scroll");
+      }
+    },
+    (error) => {
+      console.error("Match chat listener failed: " + (error?.message || error));
+    }
+  );
+}
+
+function detachBattleListeners() {
+  if (battleSlipsUnsub) {
+    try { battleSlipsUnsub(); } catch {}
+    battleSlipsUnsub = null;
+  }
+  if (battleChatUnsub) {
+    try { battleChatUnsub(); } catch {}
+    battleChatUnsub = null;
+  }
+  state.activeBattleSlips = [];
+  state.battleChatMessages = [];
+}
+
+function attachBattleListeners(battleId) {
+  detachBattleListeners();
+  if (!db || !battleId) return;
+  const cleanId = safeId(battleId);
+  battleSlipsUnsub = onSnapshot(
+    query(collection(db, "battles", cleanId, "slips"), orderBy("createdAt", "desc"), limit(100)),
+    (snap) => {
+      state.activeBattleSlips = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+      if (state.route === "/battles" && state.activeBattleId === cleanId) render();
+    },
+    (error) => {
+      console.error("Battle slips listener failed: " + (error?.message || error));
+    }
+  );
+  battleChatUnsub = onSnapshot(
+    query(collection(db, "battleChats", cleanId, "messages"), orderBy("createdAt", "asc"), limit(100)),
+    (snap) => {
+      state.battleChatMessages = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+      if (state.route === "/battles" && state.activeBattleId === cleanId && state.battleTab === "chat") {
+        render();
+        scrollChatToBottom("battle-chat-scroll");
+      }
+    },
+    (error) => {
+      console.error("Battle chat listener failed: " + (error?.message || error));
+    }
+  );
+}
+
 function attachPublicListeners() {
   if (!db || publicListenersAttached) return;
   publicListenersAttached = true;
@@ -1860,7 +1976,8 @@ function attachPublicListeners() {
         return p.isOnline !== false && seen > 0 && now - seen < 300000;
       }).length;
       console.log("ONLINE:", onlineCount);
-      if (state.route === "/" || state.route === "/ranks") render();
+      if (state.route === "/" || state.route === "/ranks" || state.route === "/battles") render();
+      else if (state.modal === "match-stats" && state.matchDetailTab === "chat") renderModal();
     },
     (error) => {
       console.error("Firestore profiles listener failed: " + (error?.message || error));
@@ -1878,6 +1995,36 @@ function attachPublicListeners() {
       console.error("Firestore communityPosts listener failed: " + (error?.message || error));
     }
   );
+
+  // Real-time Home Polls listener
+  onSnapshot(
+    query(collection(db, "polls"), limit(20)),
+    (snap) => {
+      state.polls = snap.docs
+        .map((d) => ({ id: d.id, ...d.data() }))
+        .sort((a, b) => (b.createdAt?.toMillis?.() || Number(b.createdAtMs) || 0) - (a.createdAt?.toMillis?.() || Number(a.createdAtMs) || 0));
+      if (state.route === "/" || state.route === "/admin/system") render();
+    },
+    (error) => {
+      console.error("Firestore polls listener failed: " + (error?.message || error));
+    }
+  );
+
+  // Real-time Tipster Battles listener
+  onSnapshot(
+    query(collection(db, "battles"), orderBy("createdAt", "desc"), limit(30)),
+    (snap) => {
+      state.battles = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+      if (state.route === "/battles") render();
+    },
+    (error) => {
+      console.error("Firestore battles listener failed: " + (error?.message || error));
+    }
+  );
+
+  if (state.route === "/battles" && state.activeBattleId) {
+    attachBattleListeners(state.activeBattleId);
+  }
 
   // Real-time Global Leaderboard listener (PC + Phone sync within seconds)
   onSnapshot(
@@ -3276,12 +3423,17 @@ const actions = {
     }
   },
 
-  // Match Statistics Breakdown modal
+  // Match Statistics Breakdown + Live Match Chat modal
   async openMatchStats(match) {
     if (!match) return;
     state.activeStatsMatch = match;
     state.activeMatchStats = match.stats || null;
     state.activeMatchStatsLoading = match.status !== "UPCOMING" && !match.isManualTanzania;
+    state.matchDetailTab = "stats";
+    const mId = safeId(match.fixtureId || match.id || "match");
+    state.matchChatMatchId = mId;
+    state.matchChatMessages = [];
+    attachMatchChatListener(mId);
     state.modal = "match-stats";
     renderModal();
 
@@ -3322,11 +3474,307 @@ const actions = {
     }
   },
   closeMatchStats() {
+    detachMatchChatListener();
     state.modal = null;
     state.activeStatsMatch = null;
     state.activeMatchStats = null;
     state.activeMatchStatsLoading = false;
+    state.matchDetailTab = "stats";
     renderModal();
+  },
+  setMatchDetailTab(tab) {
+    state.matchDetailTab = tab === "chat" ? "chat" : "stats";
+    renderModal();
+    if (state.matchDetailTab === "chat") {
+      scrollChatToBottom("match-chat-scroll");
+    }
+  },
+  async sendMatchChatMessage(rawText) {
+    const text = String(rawText || "").trim().slice(0, 200);
+    if (!text) return showToast("Type a message first.");
+    const fbUser = fbAuth?.currentUser;
+    if (!db || !fbUser?.uid) {
+      showToast("Sign in with Google or Phone OTP to chat.");
+      return;
+    }
+    const mId = state.matchChatMatchId || safeId(state.activeStatsMatch?.fixtureId || state.activeStatsMatch?.id || "match");
+    const uname = cleanLeaderboardUsername(state.profile?.username || state.profile?.name || deriveAuthUsername(fbUser)) || deriveAuthUsername(fbUser);
+    try {
+      await addDoc(collection(db, "matchChats", mId, "messages"), {
+        uid: fbUser.uid,
+        username: uname,
+        photoURL: cleanPhotoUrl(state.profile?.photoURL || fbUser.photoURL || ""),
+        text,
+        createdAt: serverTimestamp()
+      });
+    } catch (error) {
+      console.error("Match chat send failed: " + (error?.message || error));
+      showToast("Chat Failed: " + (error?.message || error));
+    }
+  },
+  async deleteMatchChatMessage(msgId) {
+    if (!db || !fbAuth?.currentUser || !state.matchChatMatchId || !msgId) return;
+    try {
+      await deleteDoc(doc(db, "matchChats", state.matchChatMatchId, "messages", msgId));
+    } catch (error) {
+      showToast("Delete Failed: " + (error?.message || error));
+    }
+  },
+
+  // ---------- Home Polls (+20 pts settlement) ----------
+  async votePoll(poll, side) {
+    if (!poll?.id || (side !== "yes" && side !== "no")) return;
+    const fbUser = fbAuth?.currentUser;
+    if (!db || !fbUser?.uid) {
+      showToast("Sign in with Google or Phone OTP to vote in polls.");
+      return go("/account");
+    }
+    const yesArr = Array.isArray(poll.yes) ? poll.yes : [];
+    const noArr = Array.isArray(poll.no) ? poll.no : [];
+    if (yesArr.includes(fbUser.uid) || noArr.includes(fbUser.uid)) {
+      return showToast("You already voted on this poll.");
+    }
+    try {
+      await setDoc(
+        doc(db, "polls", poll.id),
+        side === "yes" ? { yes: arrayUnion(fbUser.uid) } : { no: arrayUnion(fbUser.uid) },
+        { merge: true }
+      );
+      showToast(`Vote recorded: ${side.toUpperCase()}! Winners earn +20 pts ✅`);
+    } catch (error) {
+      console.error("Poll vote failed: " + (error?.message || error));
+      showToast("Vote Failed: " + (error?.message || error));
+    }
+  },
+  setAdminPollDraft(v) {
+    state.adminPollDraft = v;
+  },
+  async adminCreatePoll(question) {
+    const qText = String(question || "").trim().slice(0, 200);
+    if (qText.length < 5) return showToast("Enter a clear poll question (min 5 chars).");
+    if (!db || !fbAuth?.currentUser) return showToast("Admin sign-in required.");
+    const pollId = safeId(`poll_${Date.now()}`);
+    try {
+      await setDoc(doc(db, "polls", pollId), {
+        question: qText,
+        yes: [],
+        no: [],
+        status: "open",
+        winner: "",
+        createdAt: serverTimestamp(),
+        createdAtMs: Date.now()
+      });
+      state.adminPollDraft = "";
+      showToast("Poll published to Home! ✅");
+      render();
+    } catch (error) {
+      console.error("Create poll failed: " + (error?.message || error));
+      showToast("Poll Failed: " + (error?.message || error));
+    }
+  },
+  async adminSettlePoll(poll, winner) {
+    if (!db || !fbAuth?.currentUser || !poll?.id || (winner !== "yes" && winner !== "no")) return;
+    if (poll.status === "settled") return showToast("Poll already settled.");
+    const winners = Array.isArray(poll[winner]) ? Array.from(new Set(poll[winner])) : [];
+    try {
+      await setDoc(doc(db, "polls", poll.id), { status: "settled", winner, settledAt: serverTimestamp() }, { merge: true });
+      let rewarded = 0;
+      for (const uid of winners) {
+        if (!uid) continue;
+        try {
+          const lRef = doc(db, "leaderboard", uid);
+          const pRef = doc(db, "profiles", uid);
+          await runTransaction(db, async (tx) => {
+            const [lSnap, pSnap] = await Promise.all([tx.get(lRef), tx.get(pRef)]);
+            const lEx = lSnap.exists() ? lSnap.data() || {} : {};
+            const pEx = pSnap.exists() ? pSnap.data() || {} : {};
+            const uname = cleanLeaderboardUsername(lEx.username || pEx.username || "Player") || "Player";
+            const nextPts = Math.max(0, Math.round((Number(lEx.points) || Number(pEx.points) || 0) + 20));
+            const nextWins = Math.round((Number(lEx.wins) || Number(pEx.wins) || 0) + 1);
+            tx.set(lRef, { uid, username: uname, points: nextPts, wins: nextWins, slips: Number(lEx.slips) || Number(pEx.slips) || 0, lastActive: serverTimestamp() }, { merge: true });
+            tx.set(pRef, { username: uname, points: nextPts, wins: nextWins }, { merge: true });
+          });
+          sendNotification(uid, "Poll Won! +20 points 🎉", `Your ${winner.toUpperCase()} vote on "${poll.question}" was right!`, "win");
+          rewarded += 1;
+        } catch (err) {
+          console.error("Poll reward error for " + uid, err);
+        }
+      }
+      showToast(`Poll settled! Awarded +20 pts to ${rewarded} voter(s) 🎉`);
+    } catch (error) {
+      showToast("Settle Failed: " + (error?.message || error));
+    }
+  },
+  async adminDeletePoll(pollId) {
+    if (!db || !fbAuth?.currentUser || !pollId) return;
+    try {
+      await deleteDoc(doc(db, "polls", pollId));
+      showToast("Poll deleted.");
+    } catch (error) {
+      showToast("Delete Failed: " + (error?.message || error));
+    }
+  },
+
+  // ---------- Tipster Battles + Battle Chat ----------
+  toggleCreateBattleForm() {
+    state.showCreateBattleForm = !state.showCreateBattleForm;
+    render();
+  },
+  setBattleDraftField(field, val) {
+    state.battleDraft = { ...(state.battleDraft || {}), [field]: val };
+  },
+  setBattleSlipDraftField(field, val) {
+    state.battleSlipDraft = { ...(state.battleSlipDraft || {}), [field]: val };
+  },
+  setBattleTab(tab) {
+    state.battleTab = tab === "chat" ? "chat" : tab === "slips" ? "slips" : "ranking";
+    render();
+    if (state.battleTab === "chat") {
+      scrollChatToBottom("battle-chat-scroll");
+    }
+  },
+  openBattle(battleId) {
+    if (!battleId) return;
+    state.battleTab = "ranking";
+    go(`/battles/${encodeURIComponent(battleId)}`);
+  },
+  copyBattleInvite(battleId) {
+    const url = `${location.origin}/battles/${encodeURIComponent(battleId)}`;
+    copyText(url);
+    showToast("Battle invite link copied! Share with friends ⚔️");
+  },
+  async createBattle() {
+    const fbUser = fbAuth?.currentUser;
+    if (!db || !fbUser?.uid) {
+      showToast("Sign in with Google or Phone OTP to create a battle.");
+      return go("/account");
+    }
+    const name = String(state.battleDraft?.name || "").trim().slice(0, 80);
+    const endsAt = String(state.battleDraft?.endsAt || "").trim() || new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10);
+    if (name.length < 2) return showToast("Enter a Battle Name (min 2 chars).");
+    const uname = cleanLeaderboardUsername(state.profile?.username || state.profile?.name || deriveAuthUsername(fbUser)) || deriveAuthUsername(fbUser);
+    const photoURL = cleanPhotoUrl(state.profile?.photoURL || fbUser.photoURL || "");
+    const battleId = safeId(`battle_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`);
+    try {
+      await setDoc(doc(db, "battles", battleId), {
+        name,
+        creatorUid: fbUser.uid,
+        members: [fbUser.uid],
+        memberMeta: { [fbUser.uid]: { username: uname, photoURL } },
+        entrySlips: 5,
+        endsAt,
+        status: "active",
+        createdAt: serverTimestamp()
+      });
+      state.showCreateBattleForm = false;
+      state.battleDraft = { name: "", endsAt: "" };
+      copyText(`${location.origin}/battles/${battleId}`);
+      showToast("Battle created! Invite link copied ⚔️");
+      go(`/battles/${encodeURIComponent(battleId)}`);
+    } catch (error) {
+      console.error("Create battle failed: " + (error?.message || error));
+      showToast("Create Failed: " + (error?.message || error));
+    }
+  },
+  async joinBattle(battleId) {
+    const fbUser = fbAuth?.currentUser;
+    if (!db || !fbUser?.uid) {
+      showToast("Sign in with Google or Phone OTP to join this battle.");
+      return go("/account");
+    }
+    const uname = cleanLeaderboardUsername(state.profile?.username || state.profile?.name || deriveAuthUsername(fbUser)) || deriveAuthUsername(fbUser);
+    const photoURL = cleanPhotoUrl(state.profile?.photoURL || fbUser.photoURL || "");
+    try {
+      await setDoc(
+        doc(db, "battles", battleId),
+        {
+          members: arrayUnion(fbUser.uid),
+          memberMeta: { [fbUser.uid]: { username: uname, photoURL } }
+        },
+        { merge: true }
+      );
+      showToast("Joined battle! Post up to 5 slips ⚔️");
+    } catch (error) {
+      showToast("Join Failed: " + (error?.message || error));
+    }
+  },
+  async endBattle(battleId) {
+    if (!db || !fbAuth?.currentUser || !battleId) return;
+    try {
+      await setDoc(doc(db, "battles", battleId), { status: "ended" }, { merge: true });
+      showToast("Battle ended & final ranking locked 🏆");
+    } catch (error) {
+      showToast("End Failed: " + (error?.message || error));
+    }
+  },
+  async postBattleSlip(battleId) {
+    const fbUser = fbAuth?.currentUser;
+    if (!db || !fbUser?.uid) {
+      showToast("Sign in with Google or Phone OTP to post a battle slip.");
+      return go("/account");
+    }
+    const title = String(state.battleSlipDraft?.title || "").trim().slice(0, 140);
+    const totalOdds = Number(state.battleSlipDraft?.totalOdds);
+    if (title.length < 2) return showToast("Enter your slip picks/title.");
+    if (!Number.isFinite(totalOdds) || totalOdds < 1.01) return showToast("Enter valid odds (e.g. 2.45).");
+    const myCount = (state.activeBattleSlips || []).filter((s) => s.uid === fbUser.uid).length;
+    if (myCount >= 5) return showToast("Entry limit reached: 5 slips max.");
+    const uname = cleanLeaderboardUsername(state.profile?.username || state.profile?.name || deriveAuthUsername(fbUser)) || deriveAuthUsername(fbUser);
+    const photoURL = cleanPhotoUrl(state.profile?.photoURL || fbUser.photoURL || "");
+    try {
+      await addDoc(collection(db, "battles", battleId, "slips"), {
+        uid: fbUser.uid,
+        username: uname,
+        photoURL,
+        title,
+        totalOdds: Number(totalOdds.toFixed(2)),
+        status: "pending",
+        createdAt: serverTimestamp()
+      });
+      state.battleSlipDraft = { title: "", totalOdds: "" };
+      showToast("Battle slip submitted! ✅");
+      render();
+    } catch (error) {
+      showToast("Slip Failed: " + (error?.message || error));
+    }
+  },
+  async updateBattleSlipStatus(battleId, slip, nextStatus) {
+    if (!db || !fbAuth?.currentUser || !battleId || !slip?.id) return;
+    try {
+      await setDoc(doc(db, "battles", battleId, "slips", slip.id), { status: nextStatus }, { merge: true });
+      showToast(nextStatus === "won" ? "Slip marked WON! Ranking updated 🏆" : "Slip marked LOST.");
+    } catch (error) {
+      showToast("Update Failed: " + (error?.message || error));
+    }
+  },
+  async sendBattleChatMessage(rawText) {
+    const text = String(rawText || "").trim().slice(0, 200);
+    if (!text) return showToast("Type a message first.");
+    const fbUser = fbAuth?.currentUser;
+    if (!db || !fbUser?.uid || !state.activeBattleId) {
+      showToast("Sign in with Google or Phone OTP to chat.");
+      return;
+    }
+    const uname = cleanLeaderboardUsername(state.profile?.username || state.profile?.name || deriveAuthUsername(fbUser)) || deriveAuthUsername(fbUser);
+    try {
+      await addDoc(collection(db, "battleChats", state.activeBattleId, "messages"), {
+        uid: fbUser.uid,
+        username: uname,
+        photoURL: cleanPhotoUrl(state.profile?.photoURL || fbUser.photoURL || ""),
+        text,
+        createdAt: serverTimestamp()
+      });
+    } catch (error) {
+      showToast("Chat Failed: " + (error?.message || error));
+    }
+  },
+  async deleteBattleChatMessage(msgId) {
+    if (!db || !fbAuth?.currentUser || !state.activeBattleId || !msgId) return;
+    try {
+      await deleteDoc(doc(db, "battleChats", state.activeBattleId, "messages", msgId));
+    } catch (error) {
+      showToast("Delete Failed: " + (error?.message || error));
+    }
   },
 
   // A) Google Sign-In (One tap, no password)
@@ -3774,6 +4222,10 @@ function renderModal() {
     clear(sheet);
     return;
   }
+  const savedChatInput = document.getElementById("match-chat-input");
+  const savedChatVal = savedChatInput ? savedChatInput.value : null;
+  const savedChatFocused = savedChatInput && document.activeElement === savedChatInput;
+  const savedChatStart = savedChatFocused && typeof savedChatInput.selectionStart === "number" ? savedChatInput.selectionStart : null;
   backdrop.classList.remove("hidden");
   clear(sheet);
   if (state.modal === "acca") {
@@ -3815,6 +4267,20 @@ function renderModal() {
     }
   } else if (state.modal === "match-stats") {
     renderMatchStatsModal(sheet, state, actions);
+    if (savedChatVal !== null) {
+      const nextChatInput = document.getElementById("match-chat-input");
+      if (nextChatInput) {
+        nextChatInput.value = savedChatVal;
+        if (savedChatFocused) {
+          try {
+            nextChatInput.focus({ preventScroll: true });
+            if (savedChatStart !== null && typeof nextChatInput.setSelectionRange === "function") {
+              nextChatInput.setSelectionRange(savedChatStart, savedChatStart);
+            }
+          } catch {}
+        }
+      }
+    }
   } else if (state.modal === "won-slip-zoom") {
     renderWonSlipZoomModal(sheet, state, actions);
   } else if (state.modal === "ai-profile") {
@@ -3826,6 +4292,7 @@ function render() {
   const prevScrollY = window.scrollY;
   const active = document.activeElement;
   const focusId = active && active.id ? active.id : null;
+  const focusBattleChatVal = focusId === "battle-chat-input" && typeof active.value === "string" ? active.value : null;
   const selStart = active && typeof active.selectionStart === "number" ? active.selectionStart : null;
   const selEnd = active && typeof active.selectionEnd === "number" ? active.selectionEnd : null;
 
@@ -3840,6 +4307,7 @@ function render() {
     else if (state.route === "/converter") renderConverter(frag, state, actions);
     else if (state.route === "/ranks") renderTipsters(frag, state, actions);
     else if (state.route === "/community") renderCommunity(frag, state, actions);
+    else if (state.route === "/battles") renderBattles(frag, state, actions);
     else if (state.route === "/my-slips") renderMySlips(frag, state, actions);
     else if (state.route === "/compose") renderCompose(frag, state, actions);
     else if (state.route === "/admin/system") renderAdminSystem(frag, state, actions);
@@ -3858,6 +4326,7 @@ function render() {
     const next = document.getElementById(focusId);
     if (next && next !== document.activeElement) {
       try {
+        if (focusBattleChatVal !== null) next.value = focusBattleChatVal;
         next.focus({ preventScroll: true });
         if (selStart !== null && selEnd !== null && typeof next.setSelectionRange === "function") {
           next.setSelectionRange(selStart, selEnd);
@@ -3969,6 +4438,7 @@ function wireShellEvents() {
 
   document.getElementById("modal-backdrop")?.addEventListener("click", (e) => {
     if (e.target?.id === "modal-backdrop") {
+      if (state.modal === "match-stats") detachMatchChatListener();
       state.modal = null;
       renderModal();
     }
@@ -3985,6 +4455,7 @@ function init() {
   const initial = parseRoute(location.pathname);
   state.route = initial.route;
   state.slipRouteParams = initial.slipParams;
+  state.activeBattleId = initial.battleId || "";
   updateSeoForRoute(initial.route, initial.slipParams);
 
   // Restore local session synchronously before first render (zero Firebase Auth calls)

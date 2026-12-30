@@ -542,6 +542,98 @@ service cloud.firestore {
       allow read, write: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
     }
 
+    // Live Match Chat messages (public read, signed-in create max 200 chars, owner/admin delete)
+    match /matchChats/{matchId}/messages/{msgId} {
+      allow read: if true;
+      allow create: if isSignedIn() &&
+                       isValidId(matchId) &&
+                       isValidId(msgId) &&
+                       incoming().uid == request.auth.uid &&
+                       incoming().keys().hasAll(['uid', 'username', 'text', 'createdAt']) &&
+                       incoming().username is string && incoming().username.size() >= 1 && incoming().username.size() <= 60 &&
+                       incoming().text is string && incoming().text.size() >= 1 && incoming().text.size() <= 200 &&
+                       (!('photoURL' in incoming()) || incoming().photoURL == null || (incoming().photoURL is string && incoming().photoURL.size() <= 500));
+      allow update: if false;
+      allow delete: if isSignedIn() && isValidId(matchId) && isValidId(msgId) && (existing().uid == request.auth.uid || isAdmin());
+    }
+
+    // Tipster Battles (public read, signed-in create, creator/admin manage, members join)
+    match /battles/{battleId} {
+      allow read: if true;
+      allow create: if isSignedIn() &&
+                       isValidId(battleId) &&
+                       incoming().creatorUid == request.auth.uid &&
+                       incoming().keys().hasAll(['name', 'creatorUid', 'members', 'createdAt', 'endsAt', 'status']) &&
+                       incoming().name is string && incoming().name.size() >= 2 && incoming().name.size() <= 80 &&
+                       incoming().members is list && incoming().members.size() >= 1 && incoming().members.size() <= 100 &&
+                       incoming().status is string && incoming().status in ['active', 'ended'];
+      allow update: if isSignedIn() &&
+                       isValidId(battleId) &&
+                       (
+                         isAdmin() ||
+                         existing().creatorUid == request.auth.uid ||
+                         incoming().diff(existing()).affectedKeys().hasOnly(['members', 'memberMeta'])
+                       );
+      allow delete: if isSignedIn() && isValidId(battleId) && (existing().creatorUid == request.auth.uid || isAdmin());
+
+      match /slips/{slipId} {
+        allow read: if true;
+        allow create: if isSignedIn() &&
+                         isValidId(battleId) &&
+                         isValidId(slipId) &&
+                         incoming().uid == request.auth.uid &&
+                         incoming().keys().hasAll(['uid', 'username', 'title', 'totalOdds', 'status', 'createdAt']) &&
+                         incoming().username is string && incoming().username.size() >= 1 && incoming().username.size() <= 60 &&
+                         incoming().title is string && incoming().title.size() >= 2 && incoming().title.size() <= 140 &&
+                         incoming().totalOdds is number && incoming().totalOdds >= 1.0 && incoming().totalOdds <= 100000.0 &&
+                         incoming().status is string && incoming().status in ['pending', 'won', 'lost'];
+        allow update: if isSignedIn() && isValidId(battleId) && isValidId(slipId) && (existing().uid == request.auth.uid || isAdmin());
+        allow delete: if isSignedIn() && isValidId(battleId) && isValidId(slipId) && (existing().uid == request.auth.uid || isAdmin());
+      }
+    }
+
+    // Tipster Battle Chat messages (public read, signed-in create max 200 chars, owner/admin delete)
+    match /battleChats/{battleId}/messages/{msgId} {
+      allow read: if true;
+      allow create: if isSignedIn() &&
+                       isValidId(battleId) &&
+                       isValidId(msgId) &&
+                       incoming().uid == request.auth.uid &&
+                       incoming().keys().hasAll(['uid', 'username', 'text', 'createdAt']) &&
+                       incoming().username is string && incoming().username.size() >= 1 && incoming().username.size() <= 60 &&
+                       incoming().text is string && incoming().text.size() >= 1 && incoming().text.size() <= 200 &&
+                       (!('photoURL' in incoming()) || incoming().photoURL == null || (incoming().photoURL is string && incoming().photoURL.size() <= 500));
+      allow update: if false;
+      allow delete: if isSignedIn() && isValidId(battleId) && isValidId(msgId) && (existing().uid == request.auth.uid || isAdmin());
+    }
+
+    // Home Prediction Polls (public read, admin create/delete/settle, signed-in one-time vote)
+    match /polls/{pollId} {
+      allow read: if true;
+      allow create: if isAdmin() &&
+                       isValidId(pollId) &&
+                       incoming().keys().hasAll(['question', 'yes', 'no']) &&
+                       incoming().question is string && incoming().question.size() >= 3 && incoming().question.size() <= 200 &&
+                       incoming().yes is list && incoming().no is list;
+      allow update: if isSignedIn() &&
+                       isValidId(pollId) &&
+                       (
+                         isAdmin() ||
+                         (
+                           (!('status' in existing()) || existing().status == 'open') &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['yes', 'no']) &&
+                           incoming().yes is list && incoming().no is list &&
+                           incoming().yes.hasAll(existing().yes) &&
+                           incoming().no.hasAll(existing().no) &&
+                           !(request.auth.uid in existing().yes) &&
+                           !(request.auth.uid in existing().no) &&
+                           (incoming().yes.size() + incoming().no.size()) == (existing().yes.size() + existing().no.size() + 1) &&
+                           incoming().yes.size() <= 5000 && incoming().no.size() <= 5000
+                         )
+                       );
+      allow delete: if isAdmin() && isValidId(pollId);
+    }
+
     // Public slips with bookingCodes map and slip_legs subcollection
     match /slips/{slipId} {
       allow get: if isValidId(slipId);
