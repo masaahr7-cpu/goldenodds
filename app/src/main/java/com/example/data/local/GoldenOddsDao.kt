@@ -56,6 +56,15 @@ interface GoldenOddsDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertTipsters(tipsters: List<TipsterEntity>)
 
+    @Query("DELETE FROM tipsters WHERE id IN ('tipster_magazi', 'tipster_nelly', 'tipster_ai', 'tipster_juma', 'tipster_zuberi', 'tipster_baraka')")
+    suspend fun deleteDemoTipsters()
+
+    @Query("DELETE FROM profiles WHERE id IN ('tipster_ai', 'demo', 'test', 'john', 'jane', 'admin')")
+    suspend fun deleteDemoProfiles()
+
+    @Query("DELETE FROM slips WHERE tipsterId IN ('tipster_magazi', 'tipster_nelly', 'tipster_ai', 'tipster_juma', 'tipster_zuberi', 'tipster_baraka')")
+    suspend fun deleteDemoSlips()
+
     // Slips
     @Query("SELECT * FROM slips ORDER BY createdAt DESC")
     fun observeAllSlips(): Flow<List<SlipEntity>>

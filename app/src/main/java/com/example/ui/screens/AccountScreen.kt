@@ -1,8 +1,12 @@
 package com.example.ui.screens
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,16 +20,17 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.Bookmarks
+import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Policy
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Shield
@@ -67,8 +72,9 @@ import com.example.data.model.SyncedConvertedCode
 import com.example.data.model.SyncedFavourite
 import com.example.data.model.SyncedHistoryItem
 import com.example.data.model.UserRole
+import com.example.data.remote.GlobalLeaderboardEntry
+import com.example.data.remote.GlobalLeaderboardService
 import com.example.ui.components.BadgeTag
-import com.example.ui.components.CrownCircle
 import com.example.ui.components.FilterPillButton
 import com.example.ui.components.StatusBadge
 import com.example.ui.theme.GoBlack
@@ -79,17 +85,31 @@ import com.example.ui.theme.GoCard
 import com.example.ui.theme.GoCardAlt
 import com.example.ui.theme.GoCardInner
 import com.example.ui.theme.GoGold
-import com.example.ui.theme.GoGoldAvatar
 import com.example.ui.theme.GoGoldBorder
 import com.example.ui.theme.GoGreen
 import com.example.ui.theme.GoMuted
 import com.example.ui.theme.GoRed
 import com.example.ui.theme.GoWhite
 import com.example.ui.theme.OutfitFamily
+import com.example.ui.util.ProfilePhotoUtil
+import com.example.ui.util.UserAvatarCircle
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+private fun formatMemberSince(timestampMs: Long): String {
+    val safeMs = if (timestampMs > 0L) timestampMs else System.currentTimeMillis()
+    return SimpleDateFormat("dd MMM yyyy", Locale.US).format(Date(safeMs))
+}
 
 @Composable
 fun AccountScreen(
     currentProfile: ProfileEntity?,
+    currentUserPhotoBase64: String,
+    globalLeaderboard: List<GlobalLeaderboardEntry>,
     mySlips: List<SlipWithDetails>,
     savedAccasCount: Int,
     savedPastedSlips: List<PastedSlipData>,
@@ -104,6 +124,7 @@ fun AccountScreen(
     isSendingAuth: Boolean,
     onLocalCreateAccount: (String, String) -> Unit,
     onLocalLogin: (String, String) -> Unit,
+    onUpdateProfilePhoto: (String) -> Unit,
     onLogoutDevice: (String) -> Unit,
     onLogoutAllOtherDevices: () -> Unit,
     onOpenSavedSlip: (String, String) -> Unit,
@@ -123,6 +144,49 @@ fun AccountScreen(
     val scope = rememberCoroutineScope()
     var showEditDialog by remember { mutableStateOf(false) }
     var showDeleteDialog by remember { mutableStateOf(false) }
+    var showPhotoPickerDialog by remember { mutableStateOf(false) }
+
+    val galleryPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val base64 = withContext(Dispatchers.IO) {
+                    ProfilePhotoUtil.cropSquareAndCompressToBase64(context, uri)
+                }
+                if (!base64.isNullOrBlank()) {
+                    onUpdateProfilePhoto(base64)
+                }
+            }
+        }
+    }
+
+    val cameraPreviewLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.TakePicturePreview()
+    ) { bitmap ->
+        if (bitmap != null) {
+            scope.launch {
+                val base64 = withContext(Dispatchers.IO) {
+                    ProfilePhotoUtil.cropSquareAndCompressToBase64(bitmap)
+                }
+                if (!base64.isNullOrBlank()) {
+                    onUpdateProfilePhoto(base64)
+                }
+            }
+        }
+    }
+
+    val myDocId = remember(currentProfile?.name) {
+        currentProfile?.name?.let { GlobalLeaderboardService.safeDocId(it) }.orEmpty()
+    }
+    val myRankIndex = remember(globalLeaderboard, myDocId) {
+        if (myDocId.isBlank()) -1 else globalLeaderboard.indexOfFirst { it.id == myDocId }
+    }
+    val myLeaderboardEntry = if (myRankIndex >= 0) globalLeaderboard[myRankIndex] else null
+    val mySlipsCount = maxOf(mySlips.size + savedPastedSlips.size, myLeaderboardEntry?.slips ?: 0)
+    val myWinsCount = myLeaderboardEntry?.wins ?: mySlips.count { it.slip.status.equals("WON", ignoreCase = true) }
+    val myPointsCount = myLeaderboardEntry?.points ?: 0
+    val myRankLabel = if (myRankIndex >= 0) "#${myRankIndex + 1}" else "New"
 
     LazyColumn(
         modifier = Modifier
@@ -143,7 +207,6 @@ fun AccountScreen(
 
         if (currentProfile != null) {
             item {
-                val role = UserRole.fromKey(currentProfile.role)
                 Surface(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -151,45 +214,87 @@ fun AccountScreen(
                     color = GoCard,
                     shape = RoundedCornerShape(16.dp)
                 ) {
-                    Column(modifier = Modifier.padding(18.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(18.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(92.dp)
+                                .clip(CircleShape)
+                                .clickable { showPhotoPickerDialog = true }
+                                .testTag("profile_pic_circle"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            UserAvatarCircle(
+                                username = currentProfile.name,
+                                photoBase64 = currentUserPhotoBase64,
+                                size = 84.dp,
+                                fontSize = 34.sp
+                            )
                             Box(
                                 modifier = Modifier
-                                    .size(56.dp)
+                                    .align(Alignment.BottomEnd)
+                                    .size(28.dp)
                                     .clip(CircleShape)
-                                    .background(GoGoldAvatar)
-                                    .border(2.dp, GoGold, CircleShape),
+                                    .background(GoCardAlt)
+                                    .border(1.dp, GoGold, CircleShape),
                                 contentAlignment = Alignment.Center
                             ) {
-                                Text(
-                                    text = currentProfile.avatar.take(2),
-                                    fontFamily = OutfitFamily,
-                                    fontWeight = FontWeight.Black,
-                                    fontSize = 20.sp,
-                                    color = GoWhite
-                                )
-                            }
-                            Spacer(modifier = Modifier.width(14.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "Welcome, ${currentProfile.name}",
-                                    style = MaterialTheme.typography.titleLarge,
-                                    color = GoWhite
-                                )
-                                Text(
-                                    text = "Account is saved on this phone only.",
-                                    color = GoMuted,
-                                    fontSize = 13.sp
-                                )
-                                Spacer(modifier = Modifier.height(4.dp))
-                                BadgeTag(
-                                    text = "LOCAL",
-                                    textColor = GoGold
+                                Icon(
+                                    imageVector = Icons.Filled.CameraAlt,
+                                    contentDescription = "Change profile photo",
+                                    tint = GoGold,
+                                    modifier = Modifier.size(15.dp)
                                 )
                             }
                         }
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = "Tap to Change",
+                            color = GoGold,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.clickable { showPhotoPickerDialog = true }
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Text(
+                            text = currentProfile.name,
+                            fontFamily = OutfitFamily,
+                            fontWeight = FontWeight.Black,
+                            fontSize = 24.sp,
+                            color = GoWhite
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = "Member since: ${formatMemberSince(currentProfile.createdAt)}",
+                            color = GoMuted,
+                            fontSize = 12.sp
+                        )
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .border(1.dp, GoBorder, RoundedCornerShape(12.dp)),
+                            color = GoCardInner,
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 10.dp, horizontal = 8.dp),
+                                horizontalArrangement = Arrangement.SpaceEvenly
+                            ) {
+                                ProfileStatCell(label = "Slips", value = "$mySlipsCount")
+                                ProfileStatCell(label = "Wins", value = "$myWinsCount")
+                                ProfileStatCell(label = "Points", value = "$myPointsCount", highlight = true)
+                                ProfileStatCell(label = "Rank", value = myRankLabel, highlight = myRankIndex in 0..2)
+                            }
+                        }
 
-                        Spacer(modifier = Modifier.height(16.dp))
+                        Spacer(modifier = Modifier.height(14.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedButton(
                                 onClick = { showEditDialog = true },
@@ -212,7 +317,8 @@ fun AccountScreen(
                                 onClick = { onLogout() },
                                 modifier = Modifier
                                     .weight(1f)
-                                    .height(48.dp),
+                                    .height(48.dp)
+                                    .testTag("logout_button"),
                                 shape = RoundedCornerShape(12.dp),
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = GoGold,
@@ -279,7 +385,11 @@ fun AccountScreen(
                                 ) {
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(s.slip.title, color = GoWhite, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                                        Text("${s.legs.size} legs · ${"%.2f".format(s.slip.totalOdds)}x", color = GoMuted, fontSize = 11.sp)
+                                        Text(
+                                            "by ${s.slip.tipsterName.ifBlank { currentProfile.name }} · ${s.legs.size} legs · ${"%.2f".format(s.slip.totalOdds)}x",
+                                            color = GoMuted,
+                                            fontSize = 11.sp
+                                        )
                                     }
                                     StatusBadge(s.slip.status)
                                 }
@@ -468,6 +578,89 @@ fun AccountScreen(
             dismissButton = {
                 TextButton(onClick = { showDeleteDialog = false }) { Text("Cancel", color = GoWhite) }
             }
+        )
+    }
+
+    if (showPhotoPickerDialog) {
+        AlertDialog(
+            onDismissRequest = { showPhotoPickerDialog = false },
+            containerColor = GoCard,
+            title = { Text("Profile Photo", color = GoWhite, fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Your photo is cropped square and compressed (max 200KB) so it shows on the global leaderboard.",
+                        color = GoMuted,
+                        fontSize = 12.sp
+                    )
+                    Button(
+                        onClick = {
+                            showPhotoPickerDialog = false
+                            galleryPickerLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            )
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("choose_gallery_button"),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = GoGold, contentColor = GoBlack)
+                    ) {
+                        Icon(Icons.Filled.PhotoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Choose from Gallery", fontWeight = FontWeight.Bold)
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            showPhotoPickerDialog = false
+                            cameraPreviewLauncher.launch(null)
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("take_photo_button"),
+                        shape = RoundedCornerShape(12.dp),
+                        border = ButtonDefaults.outlinedButtonBorder(enabled = true)
+                            .copy(brush = SolidColor(GoBorderCode)),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            containerColor = GoCardInner,
+                            contentColor = GoWhite
+                        )
+                    ) {
+                        Icon(Icons.Filled.CameraAlt, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Take Photo", fontWeight = FontWeight.Bold)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showPhotoPickerDialog = false }) {
+                    Text("Cancel", color = GoMuted)
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun ProfileStatCell(
+    label: String,
+    value: String,
+    highlight: Boolean = false
+) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(
+            text = value,
+            fontFamily = OutfitFamily,
+            fontWeight = FontWeight.Black,
+            fontSize = 18.sp,
+            color = if (highlight) GoGold else GoWhite
+        )
+        Text(
+            text = label,
+            color = GoMuted,
+            fontSize = 11.sp
         )
     }
 }

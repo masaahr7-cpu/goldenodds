@@ -723,6 +723,116 @@ class GoldenOddsRepository(
         return Result.success(profile)
     }
 
+    suspend fun saveProfilePhoto(username: String, photoBase64: String): Result<Unit> {
+        val key = com.example.data.remote.GlobalLeaderboardService.safeDocId(username)
+        prefs.saveProfilePhotoLocal(key, photoBase64)
+        return com.example.data.remote.GlobalLeaderboardService.uploadProfilePhoto(username, photoBase64)
+    }
+
+    suspend fun loadProfilePhoto(username: String): String {
+        val key = com.example.data.remote.GlobalLeaderboardService.safeDocId(username)
+        val local = prefs.getProfilePhotoLocal(key)
+        if (local.isNotBlank()) return local
+        val remote = com.example.data.remote.GlobalLeaderboardService.fetchProfilePhoto(username)
+        if (remote.isNotBlank()) prefs.saveProfilePhotoLocal(key, remote)
+        return remote
+    }
+
+    suspend fun loadLocalLeaderboard(): List<com.example.data.remote.GlobalLeaderboardEntry> {
+        val raw = prefs.getLocalLeaderboardJson()
+        if (raw.isBlank()) return emptyList()
+        return runCatching {
+            val arr = org.json.JSONArray(raw)
+            val list = mutableListOf<com.example.data.remote.GlobalLeaderboardEntry>()
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val u = o.optString("username", "").trim()
+                if (u.length < 2 || com.example.data.remote.GlobalLeaderboardService.isDemoName(u)) continue
+                list.add(
+                    com.example.data.remote.GlobalLeaderboardEntry(
+                        id = o.optString("id", com.example.data.remote.GlobalLeaderboardService.safeDocId(u)),
+                        username = u,
+                        photoBase64 = o.optString("photoBase64", ""),
+                        points = o.optInt("points", 0),
+                        wins = o.optInt("wins", 0),
+                        slips = o.optInt("slips", 0),
+                        lastActive = o.optString("lastActive", "")
+                    )
+                )
+            }
+            com.example.data.remote.GlobalLeaderboardService.sortTop20(list)
+        }.getOrDefault(emptyList())
+    }
+
+    private suspend fun saveLocalLeaderboard(list: List<com.example.data.remote.GlobalLeaderboardEntry>) {
+        val sorted = com.example.data.remote.GlobalLeaderboardService.sortTop20(list)
+        val arr = org.json.JSONArray()
+        sorted.forEach { e ->
+            arr.put(
+                JSONObject().apply {
+                    put("id", e.id)
+                    put("username", e.username)
+                    put("photoBase64", e.photoBase64)
+                    put("points", e.points)
+                    put("wins", e.wins)
+                    put("slips", e.slips)
+                    put("lastActive", e.lastActive)
+                }
+            )
+        }
+        prefs.saveLocalLeaderboardJson(arr.toString())
+    }
+
+    suspend fun fetchGlobalLeaderboard(): Pair<List<com.example.data.remote.GlobalLeaderboardEntry>, Boolean> {
+        val remoteRes = com.example.data.remote.GlobalLeaderboardService.fetchTop20()
+        return if (remoteRes.isSuccess) {
+            val top20 = remoteRes.getOrDefault(emptyList())
+            saveLocalLeaderboard(top20)
+            top20 to true
+        } else {
+            loadLocalLeaderboard() to false
+        }
+    }
+
+    suspend fun recordLeaderboardActivity(
+        username: String,
+        addPoints: Int,
+        addWins: Int,
+        addSlips: Int
+    ): Pair<List<com.example.data.remote.GlobalLeaderboardEntry>, Boolean> {
+        val docId = com.example.data.remote.GlobalLeaderboardService.safeDocId(username)
+        val photo = loadProfilePhoto(username)
+        // Update local cache immediately
+        val current = loadLocalLeaderboard()
+        val prev = current.firstOrNull { it.id == docId }
+        val updatedEntry = com.example.data.remote.GlobalLeaderboardEntry(
+            id = docId,
+            username = username.trim().take(30),
+            photoBase64 = photo.ifBlank { prev?.photoBase64.orEmpty() },
+            points = ((prev?.points ?: 0) + addPoints).coerceAtMost(10_000_000),
+            wins = ((prev?.wins ?: 0) + addWins).coerceAtMost(100_000),
+            slips = ((prev?.slips ?: 0) + addSlips).coerceAtMost(100_000),
+            lastActive = System.currentTimeMillis().toString()
+        )
+        val merged = com.example.data.remote.GlobalLeaderboardService.sortTop20(
+            listOf(updatedEntry) + current.filterNot { it.id == docId }
+        )
+        saveLocalLeaderboard(merged)
+
+        val remoteRes = com.example.data.remote.GlobalLeaderboardService.upsertLeaderboard(
+            username = username,
+            addPoints = addPoints,
+            addWins = addWins,
+            addSlips = addSlips,
+            photoBase64 = photo
+        )
+        return if (remoteRes.isSuccess) {
+            fetchGlobalLeaderboard()
+        } else {
+            merged to false
+        }
+    }
+
     suspend fun localLogin(rawUsername: String, password: String): Result<ProfileEntity> {
         val clean = rawUsername.trim()
         val key = clean.lowercase(Locale.US)

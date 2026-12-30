@@ -139,6 +139,8 @@ fun CrownCircle(
 @Composable
 fun GoldenOddsHeader(
     avatarText: String,
+    avatarPhotoBase64: String = "",
+    headerUsername: String = "",
     unreadCount: Int,
     onBellClick: () -> Unit,
     onAvatarClick: () -> Unit,
@@ -225,28 +227,31 @@ fun GoldenOddsHeader(
                 }
             }
 
-            Box(
+            Row(
                 modifier = Modifier
-                    .offset(x = (-6).dp)
+                    .offset(x = (-4).dp)
                     .minimumInteractiveComponentSize()
+                    .clip(RoundedCornerShape(999.dp))
                     .testTag("avatar_button")
-                    .clickable(onClick = onAvatarClick),
-                contentAlignment = Alignment.Center
+                    .clickable(onClick = onAvatarClick)
+                    .padding(horizontal = 4.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(38.dp)
-                        .clip(CircleShape)
-                        .background(GoGoldAvatar)
-                        .border(2.dp, GoBlack, CircleShape),
-                    contentAlignment = Alignment.Center
-                ) {
+                com.example.ui.util.UserAvatarCircle(
+                    username = headerUsername.ifBlank { avatarText },
+                    photoBase64 = avatarPhotoBase64,
+                    size = 36.dp,
+                    fontSize = 14.sp
+                )
+                if (headerUsername.isNotBlank()) {
                     Text(
-                        text = avatarText.take(2).uppercase(),
+                        text = headerUsername.take(10),
                         fontFamily = OutfitFamily,
-                        fontWeight = FontWeight.ExtraBold,
-                        fontSize = 13.sp,
-                        color = GoWhite
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 11.sp,
+                        color = GoGold,
+                        maxLines = 1
                     )
                 }
             }

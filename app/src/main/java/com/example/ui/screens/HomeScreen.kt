@@ -101,6 +101,8 @@ import java.util.Locale
 @Composable
 fun HomeScreen(
     avatarText: String,
+    avatarPhotoBase64: String = "",
+    headerUsername: String = "",
     unreadCount: Int,
     slipOfDay: SlipWithDetails?,
     upcomingSlips: List<SlipWithDetails>,
@@ -150,6 +152,8 @@ fun HomeScreen(
         item {
             GoldenOddsHeader(
                 avatarText = avatarText,
+                avatarPhotoBase64 = avatarPhotoBase64,
+                headerUsername = headerUsername,
                 unreadCount = unreadCount,
                 onBellClick = onBellClick,
                 onAvatarClick = onAvatarClick

@@ -1073,26 +1073,57 @@ export function renderConverter(container, state, actions) {
   container.appendChild(hist);
 }
 
+function renderAvatarCircle(username, photoBase64, sizePx = 36, extraClass = "") {
+  const initial = String(username || "G").trim().charAt(0).toUpperCase() || "G";
+  const wrap = el("div", {
+    class: `user-avatar-circle ${extraClass}`.trim(),
+    style: {
+      width: `${sizePx}px`,
+      height: `${sizePx}px`,
+      fontSize: `${Math.round(sizePx * 0.42)}px`
+    }
+  });
+  if (photoBase64 && String(photoBase64).startsWith("data:image/")) {
+    wrap.appendChild(
+      el("img", {
+        src: photoBase64,
+        alt: String(username || "Player"),
+        class: "avatar-img"
+      })
+    );
+  } else {
+    wrap.textContent = initial;
+  }
+  return wrap;
+}
+
+function formatMemberSinceDate(ms) {
+  const d = new Date(Number(ms) > 0 ? Number(ms) : Date.now());
+  const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${day} ${months[d.getMonth()]} ${d.getFullYear()}`;
+}
+
 export function renderTipsters(container, state, actions) {
-  const lb = Array.isArray(state.leaderboard) ? state.leaderboard.slice(0, 10) : [];
+  const lb = Array.isArray(state.leaderboard) ? state.leaderboard.slice(0, 20) : [];
   const isGlobal = state.leaderboardSource === "global";
 
   const lbCard = el("div", { class: "card card-gold" }, [
     el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap" } }, [
       el("div", {}, [
         el("div", { class: "row-wrap", style: { alignItems: "center", gap: "8px" } }, [
-          el("h2", { class: "section-title", style: { margin: 0 }, text: "Global Leaderboard (Top 10)" }),
+          el("h2", { class: "section-title", style: { margin: 0 }, text: "Global Leaderboard (Top 20)" }),
           el("span", {
             class: isGlobal ? "badge badge-won" : "badge badge-pending",
-            text: isGlobal ? "GLOBAL" : "LOCAL CACHE"
+            text: isGlobal ? "GLOBAL" : "OFFLINE"
           })
         ]),
         el("p", {
           class: "sub",
           style: { marginTop: "4px" },
           text: isGlobal
-            ? "Shared Top 10 winners across all players, sorted by points."
-            : "Showing saved local rankings while offline or syncing."
+            ? "Real players ranked globally by points & wins."
+            : "Offline - showing this phone only"
         })
       ]),
       el("button", {
@@ -1106,13 +1137,16 @@ export function renderTipsters(container, state, actions) {
 
   if (lb.length === 0) {
     lbCard.appendChild(
-      el("div", { class: "sub-item", style: { marginTop: "10px" } }, [
-        el("p", {
-          class: "sub",
+      el("div", { class: "sub-item", style: { marginTop: "10px", textAlign: "center", padding: "22px 12px" } }, [
+        el("strong", {
+          style: { display: "block", marginBottom: "4px" },
           text: state.leaderboardLoading
             ? "Loading global rankings..."
-            : "No winners ranked yet. Save a winning slip or mark a slip WON to claim #1!"
-        })
+            : "No users yet - Be the first to rank!"
+        }),
+        !state.leaderboardLoading
+          ? el("p", { class: "sub", text: "Save a slip with your username to claim Rank #1." })
+          : null
       ])
     );
   } else {
@@ -1122,7 +1156,7 @@ export function renderTipsters(container, state, actions) {
         class: "sub-item",
         style: {
           display: "grid",
-          gridTemplateColumns: "48px 1fr 78px 56px",
+          gridTemplateColumns: "38px 40px 1fr 68px 46px",
           gap: "8px",
           alignItems: "center",
           fontSize: "11px",
@@ -1135,6 +1169,7 @@ export function renderTipsters(container, state, actions) {
       },
       [
         el("span", { text: "Rank" }),
+        el("span", { text: "" }),
         el("span", { text: "Username" }),
         el("span", { style: { textAlign: "right" }, text: "Points" }),
         el("span", { style: { textAlign: "right" }, text: "Wins" })
@@ -1142,12 +1177,13 @@ export function renderTipsters(container, state, actions) {
     );
     lbCard.appendChild(headerRow);
 
+    const myNameLower = state.user
+      ? String(state.profile?.name || state.user.displayName || state.user.username || "").toLowerCase()
+      : "";
+
     lb.forEach((entry, idx) => {
       const rankNum = idx + 1;
-      const isMe =
-        state.user &&
-        String(entry.username || "").toLowerCase() ===
-          String(state.profile?.name || state.user.displayName || state.user.username || "").toLowerCase();
+      const isMe = myNameLower && String(entry.username || "").toLowerCase() === myNameLower;
       lbCard.appendChild(
         el(
           "div",
@@ -1155,7 +1191,7 @@ export function renderTipsters(container, state, actions) {
             class: "sub-item",
             style: {
               display: "grid",
-              gridTemplateColumns: "48px 1fr 78px 56px",
+              gridTemplateColumns: "38px 40px 1fr 68px 46px",
               gap: "8px",
               alignItems: "center",
               borderColor: isMe ? "rgba(245, 197, 24, 0.55)" : undefined
@@ -1163,10 +1199,16 @@ export function renderTipsters(container, state, actions) {
           },
           [
             el("strong", { class: rankNum <= 3 ? "gold" : "", text: `#${rankNum}` }),
-            el("strong", {
-              style: { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" },
-              text: `${entry.username || "Player"}${isMe ? " (You)" : ""}`
-            }),
+            renderAvatarCircle(entry.username, entry.photoBase64, 34),
+            el("div", { style: { overflow: "hidden" } }, [
+              el("strong", {
+                style: { display: "block", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" },
+                text: `${entry.username}${isMe ? " (You)" : ""}`
+              }),
+              entry.slips > 0
+                ? el("span", { class: "sub", style: { fontSize: "11px" }, text: `${entry.slips} slips` })
+                : null
+            ]),
             el("strong", {
               class: "gold",
               style: { textAlign: "right", fontVariantNumeric: "tabular-nums" },
@@ -1183,44 +1225,6 @@ export function renderTipsters(container, state, actions) {
     });
   }
   container.appendChild(lbCard);
-
-  container.appendChild(
-    el("div", { class: "card" }, [
-      el("h2", { class: "section-title", text: "Tipsters & Ranks" }),
-      el("p", { class: "sub", text: "Founding tipsters, statistical model, and Human Challengers ranked by ROI. Follows sync live with Android." }),
-      !state.user
-        ? el("div", { class: "row", style: { marginTop: "8px", justifyContent: "space-between", alignItems: "center", gap: "8px" } }, [
-            el("span", { class: "sub gold", text: "Login to save winning slips & climb the leaderboard" }),
-            el("button", { class: "btn btn-gold btn-sm", text: "Login", onClick: () => actions.go("/account") })
-          ])
-        : null
-    ])
-  );
-  const list = [...state.tipsters].sort((a, b) => Number(b.roi || 0) - Number(a.roi || 0));
-  if (list.length === 0) {
-    container.appendChild(el("div", { class: "card" }, [el("p", { class: "sub", text: "Tipster rankings will load here shortly." })]));
-    return;
-  }
-  list.forEach((t, idx) => {
-    const isFollowing = state.followedTipsters.some((f) => f.tipsterId === t.id);
-    container.appendChild(
-      el("div", { class: "card row" }, [
-        el("div", {}, [
-          el("div", { class: "row-wrap" }, [
-            el("strong", { class: "gold", text: `#${idx + 1}` }),
-            el("strong", { text: t.name || "Tipster" }),
-            el("span", { class: badgeClass(t.isFounder ? "FOUNDER" : t.isAi ? "TODAY" : ""), text: t.badge || (t.isAi ? "AI" : "PRO") })
-          ]),
-          el("div", { class: "sub", text: `ROI ${Number(t.roi || 0).toFixed(1)}% · Hit ${t.hitRate || 0}% · ${t.won || 0}/${t.settled || 0} won · Streak ${t.streak || "-"}` })
-        ]),
-        el("button", {
-          class: isFollowing ? "btn btn-outline btn-sm" : "btn btn-gold btn-sm",
-          text: isFollowing ? "Following" : "Follow",
-          onClick: () => actions.toggleFollowTipster(t.id, t.name)
-        })
-      ])
-    );
-  });
 }
 
 export function renderMySlips(container, state, actions) {
@@ -1265,6 +1269,7 @@ export function renderMySlips(container, state, actions) {
   container.appendChild(accaCard);
 
   // Published Slips
+  const activeUsername = state.profile?.name || state.user?.displayName || state.user?.username || "Member";
   const pubCard = el("div", { class: "card" }, [el("h3", { class: "card-title", text: `Published Slips (${state.mySlips.length})` })]);
   state.mySlips.forEach((s) => {
     const isPending = String(s.status || "PENDING").toUpperCase() === "PENDING";
@@ -1272,7 +1277,7 @@ export function renderMySlips(container, state, actions) {
       el("div", { class: "sub-item row", style: { gap: "8px", alignItems: "center" } }, [
         el("div", {}, [
           el("strong", { text: s.title }),
-          el("div", { class: "sub", text: `${fmtOdds(s.totalOdds)}x` })
+          el("div", { class: "sub", text: `by ${s.tipsterName || activeUsername} · ${fmtOdds(s.totalOdds)}x` })
         ]),
         el("div", { class: "row", style: { gap: "6px", alignItems: "center" } }, [
           isPending && actions.markSlipWon
@@ -1295,7 +1300,10 @@ export function renderMySlips(container, state, actions) {
   state.savedSlips.forEach((s) =>
     savedCard.appendChild(
       el("div", { class: "sub-item row" }, [
-        el("div", {}, [el("strong", { text: `${s.bookmakerName} · ${s.code}` }), el("div", { class: "sub", text: `${(s.legs || []).length} legs · ${fmtOdds(s.totalOdds)}x` })]),
+        el("div", {}, [
+          el("strong", { text: `${s.bookmakerName} · ${s.code}` }),
+          el("div", { class: "sub", text: `by ${s.authorUsername || activeUsername} · ${(s.legs || []).length} legs · ${fmtOdds(s.totalOdds)}x` })
+        ]),
         el("button", { class: "btn btn-gold btn-sm", text: "View", onClick: () => actions.openSavedSlip(s.bookmakerName, s.code) })
       ])
     )
@@ -1505,16 +1513,68 @@ export function renderAccount(container, state, actions) {
   }
 
   const displayName = state.profile?.name || state.user.displayName || state.user.username || "Member";
+  const myRankIdx = (state.leaderboard || []).findIndex(
+    (e) => String(e.username || "").toLowerCase() === String(displayName).toLowerCase()
+  );
+  const myEntry = myRankIdx >= 0 ? state.leaderboard[myRankIdx] : null;
+  const slipsCount = Math.max((state.savedSlips || []).length + (state.mySlips || []).length, myEntry?.slips || 0);
+  const winsCount = myEntry?.wins || (state.mySlips || []).filter((s) => String(s.status || "").toUpperCase() === "WON").length;
+  const pointsCount = myEntry?.points || 0;
+  const rankLabel = myRankIdx >= 0 ? `#${myRankIdx + 1}` : "New";
+
+  const fileInput = el("input", {
+    type: "file",
+    accept: "image/*",
+    id: "profile-photo-input",
+    style: { display: "none" }
+  });
+  fileInput.addEventListener("change", () => {
+    const file = fileInput.files && fileInput.files[0];
+    if (file && actions.uploadProfilePhoto) actions.uploadProfilePhoto(file);
+    fileInput.value = "";
+  });
+
+  const avatarCircle = renderAvatarCircle(displayName, state.profilePhoto || "", 84, "profile-pic-circle");
+  avatarCircle.addEventListener("click", () => fileInput.click());
+
+  const statsBox = el(
+    "div",
+    {
+      class: "sub-item",
+      style: {
+        display: "grid",
+        gridTemplateColumns: "repeat(4, 1fr)",
+        gap: "6px",
+        textAlign: "center",
+        marginTop: "12px",
+        padding: "10px 6px"
+      }
+    },
+    [
+      el("div", {}, [el("strong", { style: { display: "block", fontSize: "17px" }, text: String(slipsCount) }), el("span", { class: "sub", style: { fontSize: "11px" }, text: "Slips" })]),
+      el("div", {}, [el("strong", { style: { display: "block", fontSize: "17px" }, text: String(winsCount) }), el("span", { class: "sub", style: { fontSize: "11px" }, text: "Wins" })]),
+      el("div", {}, [el("strong", { class: "gold", style: { display: "block", fontSize: "17px" }, text: String(pointsCount) }), el("span", { class: "sub", style: { fontSize: "11px" }, text: "Points" })]),
+      el("div", {}, [el("strong", { class: myRankIdx >= 0 && myRankIdx < 3 ? "gold" : "", style: { display: "block", fontSize: "17px" }, text: rankLabel }), el("span", { class: "sub", style: { fontSize: "11px" }, text: "Rank" })])
+    ]
+  );
+
   container.appendChild(
     el("div", { class: "card card-gold" }, [
-      el("div", { class: "row" }, [
-        el("div", {}, [
-          el("h2", { class: "card-title", text: `Welcome, ${displayName}` }),
-          el("div", { class: "sub", text: "Account is saved on this phone only." })
-        ]),
-        el("span", { class: badgeClass("TODAY"), text: "LOCAL" })
+      el("div", { style: { display: "flex", flexDirection: "column", alignItems: "center", textAlign: "center" } }, [
+        fileInput,
+        avatarCircle,
+        el("button", {
+          type: "button",
+          class: "btn-link gold",
+          style: { background: "none", border: "none", color: "var(--gold)", fontSize: "12px", fontWeight: "700", marginTop: "6px", cursor: "pointer" },
+          text: "Tap to Change",
+          onClick: () => fileInput.click()
+        }),
+        el("h2", { style: { fontSize: "24px", fontWeight: "900", margin: "6px 0 2px" }, text: displayName }),
+        el("div", { class: "sub", style: { fontSize: "12px" }, text: `Member since: ${formatMemberSinceDate(state.profile?.createdAt)}` })
       ]),
-      el("div", { class: "sub", style: { marginTop: "10px", marginBottom: "4px" }, text: "Default Bookmaker" }),
+      statsBox,
+      el("div", { class: "sub", style: { marginTop: "12px", marginBottom: "4px" }, text: "Default Bookmaker" }),
       renderBookieGrid(state.defaultBookie, actions.setDefaultBookie),
       el("div", { class: "row", style: { marginTop: "12px", gap: "8px" } }, [
         el("button", { class: "btn btn-outline", style: { flex: 1 }, text: "My Slips", onClick: () => actions.go("/my-slips") }),

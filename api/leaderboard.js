@@ -1,15 +1,20 @@
-// Vercel Serverless Function: Global Leaderboard backed by Firestore REST API.
-// No Firebase Auth required on client (login stays local in localStorage).
-// Strictly validates and clamps inputs server-side.
+// Vercel Serverless Function: Global Top 20 Leaderboard & Public Profile Avatars
+// Backed by Firestore REST API (no Firebase Auth required).
 
 const ALLOWED_ORIGIN = "https://www.goldenodds.co.tz";
 const PROJECT_ID = "com-aistudio-goldenodds-a18ed";
 const DATABASE_ID = "ai-studio-android-goldenod-2e628a51-ad69-4668-981f-184e1a5d0f38";
 const FIRESTORE_BASE = `https://firestore.googleapis.com/v1/projects/${PROJECT_ID}/databases/${DATABASE_ID}/documents`;
-const COLLECTION = "leaderboard";
-const RATE_LIMIT_MS = 3000;
+const LEADERBOARD_COLLECTION = "leaderboard";
+const PROFILES_COLLECTION = "profiles";
+const RATE_LIMIT_MS = 1500;
 const MAX_POINTS_DELTA = 5000;
 const MAX_WINS_DELTA = 10;
+const MAX_SLIPS_DELTA = 20;
+const MAX_PHOTO_CHARS = 280000; // ~200KB JPEG encoded as base64 data URI
+
+// Exact reserved demo names only (does NOT block real names like testuser1)
+const BLOCKED_DEMO_IDS = new Set(["demo", "test", "john", "jane", "admin"]);
 
 const lastWriteByKey = new Map();
 
@@ -42,31 +47,43 @@ function cleanDisplayUsername(raw) {
     .slice(0, 30);
 }
 
+function cleanPhotoBase64(raw) {
+  const s = String(raw || "").trim();
+  if (!s) return "";
+  if (s.length > MAX_PHOTO_CHARS) return "";
+  if (!s.startsWith("data:image/")) return "";
+  return s;
+}
+
 function fromFirestoreFields(doc) {
   const f = doc?.fields || {};
   const idPart = String(doc?.name || "").split("/").pop() || "";
-  const username = String(f.username?.stringValue || idPart || "Player").trim();
+  const username = cleanDisplayUsername(f.username?.stringValue || idPart);
   const points = Number(f.points?.integerValue ?? f.points?.doubleValue ?? 0);
   const wins = Number(f.wins?.integerValue ?? f.wins?.doubleValue ?? 0);
-  const date = String(f.date?.stringValue || "");
+  const slips = Number(f.slips?.integerValue ?? f.slips?.doubleValue ?? 0);
+  const lastActive = String(f.lastActive?.stringValue || f.date?.stringValue || "");
+  const photoBase64 = cleanPhotoBase64(f.photoBase64?.stringValue || "");
   return {
-    id: idPart,
+    id: idPart || safeDocId(username),
     username,
+    photoBase64,
     points: Number.isFinite(points) ? Math.max(0, Math.round(points)) : 0,
     wins: Number.isFinite(wins) ? Math.max(0, Math.round(wins)) : 0,
-    date
+    slips: Number.isFinite(slips) ? Math.max(0, Math.round(slips)) : 0,
+    lastActive
   };
 }
 
-function sortTop10(entries) {
+function sortTop20(entries) {
   return [...entries]
-    .filter((e) => e && e.username)
+    .filter((e) => e && e.username && !BLOCKED_DEMO_IDS.has(safeDocId(e.username)))
     .sort((a, b) => (b.points - a.points) || (b.wins - a.wins) || a.username.localeCompare(b.username))
-    .slice(0, 10);
+    .slice(0, 20);
 }
 
 async function fetchAllEntries() {
-  const res = await fetch(`${FIRESTORE_BASE}/${COLLECTION}?pageSize=100`, {
+  const res = await fetch(`${FIRESTORE_BASE}/${LEADERBOARD_COLLECTION}?pageSize=100`, {
     method: "GET",
     headers: { Accept: "application/json" }
   });
@@ -89,17 +106,17 @@ export default async function handler(req, res) {
   if (req.method === "GET") {
     try {
       const entries = await fetchAllEntries();
-      const top10 = sortTop10(entries);
+      const top20 = sortTop20(entries);
       return res.status(200).json({
         success: true,
         source: "firestore",
-        leaderboard: top10
+        leaderboard: top20
       });
     } catch (e) {
       console.log("[leaderboard] GET error:", e?.message || e);
       return res.status(502).json({
         success: false,
-        error: "Could not load global leaderboard right now."
+        error: "Offline - showing this phone only"
       });
     }
   }
@@ -120,6 +137,9 @@ export default async function handler(req, res) {
     if (!docId || username.length < 2) {
       return res.status(400).json({ success: false, error: "Valid username required (2-30 chars)." });
     }
+    if (BLOCKED_DEMO_IDS.has(docId)) {
+      return res.status(400).json({ success: false, error: "Reserved username cannot be ranked." });
+    }
 
     const ip = String(req.headers?.["x-forwarded-for"] || "").split(",")[0].trim() || "anon";
     const rateKey = `${ip}:${docId}`;
@@ -129,18 +149,18 @@ export default async function handler(req, res) {
     }
 
     const addPoints = Math.min(MAX_POINTS_DELTA, Math.max(0, Math.round(Number(body.points) || 0)));
-    const addWins = Math.min(MAX_WINS_DELTA, Math.max(0, Math.round(Number(body.wins ?? 1) || 0)));
-    if (addPoints <= 0 && addWins <= 0) {
-      return res.status(400).json({ success: false, error: "Points or wins must be greater than zero." });
-    }
-    const isoDate = new Date().toISOString();
+    const addWins = Math.min(MAX_WINS_DELTA, Math.max(0, Math.round(Number(body.wins ?? 0) || 0)));
+    const addSlips = Math.min(MAX_SLIPS_DELTA, Math.max(0, Math.round(Number(body.slips ?? 0) || 0)));
+    const incomingPhoto = cleanPhotoBase64(body.photoBase64);
+    const isoNow = new Date().toISOString();
     lastWriteByKey.set(rateKey, now);
 
     try {
-      // Read existing entry (if any) so winning slips accumulate cleanly
       let prevPoints = 0;
       let prevWins = 0;
-      const getRes = await fetch(`${FIRESTORE_BASE}/${COLLECTION}/${encodeURIComponent(docId)}`, {
+      let prevSlips = 0;
+      let prevPhoto = "";
+      const getRes = await fetch(`${FIRESTORE_BASE}/${LEADERBOARD_COLLECTION}/${encodeURIComponent(docId)}`, {
         method: "GET",
         headers: { Accept: "application/json" }
       });
@@ -148,25 +168,54 @@ export default async function handler(req, res) {
         const existing = fromFirestoreFields(await getRes.json());
         prevPoints = existing.points;
         prevWins = existing.wins;
+        prevSlips = existing.slips;
+        prevPhoto = existing.photoBase64;
       }
 
       const nextPoints = Math.min(10000000, prevPoints + addPoints);
       const nextWins = Math.min(100000, prevWins + addWins);
+      const nextSlips = Math.min(100000, prevSlips + addSlips);
+      const finalPhoto = incomingPhoto || prevPhoto;
 
+      // Keep Firestore public profile doc in sync when photo is provided
+      if (incomingPhoto) {
+        const profileUrl =
+          `${FIRESTORE_BASE}/${PROFILES_COLLECTION}/${encodeURIComponent(docId)}` +
+          `?updateMask.fieldPaths=username&updateMask.fieldPaths=photoBase64&updateMask.fieldPaths=updatedAt`;
+        await fetch(profileUrl, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            fields: {
+              username: { stringValue: username },
+              photoBase64: { stringValue: incomingPhoto },
+              updatedAt: { stringValue: isoNow }
+            }
+          })
+        }).catch(() => {});
+      }
+
+      const fields = {
+        username: { stringValue: username },
+        points: { integerValue: String(nextPoints) },
+        wins: { integerValue: String(nextWins) },
+        slips: { integerValue: String(nextSlips) },
+        lastActive: { stringValue: isoNow },
+        date: { stringValue: isoNow }
+      };
+      const masks = ["username", "points", "wins", "slips", "lastActive", "date"];
+      if (finalPhoto) {
+        fields.photoBase64 = { stringValue: finalPhoto };
+        masks.push("photoBase64");
+      }
       const patchUrl =
-        `${FIRESTORE_BASE}/${COLLECTION}/${encodeURIComponent(docId)}` +
-        `?updateMask.fieldPaths=username&updateMask.fieldPaths=points&updateMask.fieldPaths=wins&updateMask.fieldPaths=date`;
+        `${FIRESTORE_BASE}/${LEADERBOARD_COLLECTION}/${encodeURIComponent(docId)}` +
+        `?${masks.map((m) => `updateMask.fieldPaths=${m}`).join("&")}`;
+
       const patchRes = await fetch(patchUrl, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          fields: {
-            username: { stringValue: username },
-            points: { integerValue: String(nextPoints) },
-            wins: { integerValue: String(nextWins) },
-            date: { stringValue: isoDate }
-          }
-        })
+        body: JSON.stringify({ fields })
       });
 
       if (!patchRes.ok) {
@@ -178,13 +227,21 @@ export default async function handler(req, res) {
         });
       }
 
-      const entry = { id: docId, username, points: nextPoints, wins: nextWins, date: isoDate };
+      const entry = {
+        id: docId,
+        username,
+        photoBase64: finalPhoto,
+        points: nextPoints,
+        wins: nextWins,
+        slips: nextSlips,
+        lastActive: isoNow
+      };
       const all = await fetchAllEntries().catch(() => [entry]);
       return res.status(200).json({
         success: true,
         source: "firestore",
         entry,
-        leaderboard: sortTop10(all)
+        leaderboard: sortTop20(all)
       });
     } catch (e) {
       console.log("[leaderboard] POST error:", e?.message || e);

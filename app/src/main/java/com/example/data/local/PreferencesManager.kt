@@ -130,6 +130,42 @@ class PreferencesManager(private val context: Context) {
         }
     }
 
+    suspend fun saveProfilePhotoLocal(usernameKey: String, photoBase64: String) {
+        val clean = usernameKey.lowercase().trim()
+        if (clean.isEmpty()) return
+        val key = stringPreferencesKey("goldenodds_profile_$clean")
+        context.dataStore.edit { prefs ->
+            prefs[key] = JSONObject().apply {
+                put("username", clean)
+                put("photoBase64", photoBase64)
+                put("updatedAt", System.currentTimeMillis())
+            }.toString()
+        }
+    }
+
+    suspend fun getProfilePhotoLocal(usernameKey: String): String {
+        val clean = usernameKey.lowercase().trim()
+        if (clean.isEmpty()) return ""
+        val key = stringPreferencesKey("goldenodds_profile_$clean")
+        val raw = context.dataStore.data.first()[key].orEmpty()
+        if (raw.isBlank()) return ""
+        return runCatching {
+            JSONObject(raw).optString("photoBase64", "")
+        }.getOrDefault("")
+    }
+
+    suspend fun saveLocalLeaderboardJson(json: String) {
+        val key = stringPreferencesKey("goldenodds_leaderboard")
+        context.dataStore.edit { prefs ->
+            prefs[key] = json
+        }
+    }
+
+    suspend fun getLocalLeaderboardJson(): String {
+        val key = stringPreferencesKey("goldenodds_leaderboard")
+        return context.dataStore.data.first()[key].orEmpty()
+    }
+
     suspend fun getOrCreateDeviceId(): String {
         val current = context.dataStore.data.first()[Keys.DEVICE_ID]
         if (!current.isNullOrBlank()) return current

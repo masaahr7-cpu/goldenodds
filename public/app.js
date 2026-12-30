@@ -62,8 +62,12 @@ const USE_LOCAL_AUTH = true;
 const LOCAL_USERS_KEY = "goldenodds_users";
 const LOCAL_SESSION_KEY = "goldenodds_session";
 const LOCAL_USER_DATA_PREFIX = "goldenodds_userdata_";
+const PROFILE_LOCAL_PREFIX = "goldenodds_profile_";
 const LEADERBOARD_LOCAL_KEY = "goldenodds_leaderboard";
 const LEADERBOARD_REST_URL = `https://firestore.googleapis.com/v1/projects/${FIREBASE_CONFIG.projectId}/databases/${DATABASE_ID}/documents/leaderboard`;
+const PROFILES_REST_URL = `https://firestore.googleapis.com/v1/projects/${FIREBASE_CONFIG.projectId}/databases/${DATABASE_ID}/documents/profiles`;
+const MAX_PHOTO_CHARS = 280000;
+const BLOCKED_DEMO_IDS = new Set(["demo", "test", "john", "jane", "admin"]);
 
 const fbApp = initializeApp(FIREBASE_CONFIG);
 const LOCAL_SLIPS_KEY = "go_manual_slips";
@@ -76,6 +80,10 @@ function safeLeaderboardDocId(username) {
     .slice(0, 40);
 }
 
+function isDemoUsername(username) {
+  return BLOCKED_DEMO_IDS.has(safeLeaderboardDocId(username));
+}
+
 function cleanLeaderboardUsername(raw) {
   return String(raw || "")
     .replace(/[^a-zA-Z0-9_.\- ]/g, "")
@@ -83,49 +91,141 @@ function cleanLeaderboardUsername(raw) {
     .slice(0, 30);
 }
 
-function sortLeaderboardTop10(entries) {
+function sortLeaderboardTop20(entries) {
   return [...(Array.isArray(entries) ? entries : [])]
-    .filter((e) => e && e.username)
-    .map((e) => ({
-      id: e.id || safeLeaderboardDocId(e.username),
-      username: cleanLeaderboardUsername(e.username) || "Player",
-      points: Math.max(0, Math.round(Number(e.points) || 0)),
-      wins: Math.max(0, Math.round(Number(e.wins) || 0)),
-      date: String(e.date || "")
-    }))
+    .filter((e) => e && e.username && String(e.username).trim().length >= 2 && !isDemoUsername(e.username))
+    .map((e) => {
+      const cleanName = cleanLeaderboardUsername(e.username);
+      const rawPhoto = String(e.photoBase64 || "");
+      const photoBase64 = rawPhoto.startsWith("data:image/") && rawPhoto.length <= MAX_PHOTO_CHARS ? rawPhoto : "";
+      return {
+        id: e.id || safeLeaderboardDocId(cleanName),
+        username: cleanName,
+        photoBase64,
+        points: Math.max(0, Math.round(Number(e.points) || 0)),
+        wins: Math.max(0, Math.round(Number(e.wins) || 0)),
+        slips: Math.max(0, Math.round(Number(e.slips) || 0)),
+        lastActive: String(e.lastActive || e.date || "")
+      };
+    })
+    .filter((e) => e.username.length >= 2 && !isDemoUsername(e.username))
     .sort((a, b) => (b.points - a.points) || (b.wins - a.wins) || a.username.localeCompare(b.username))
-    .slice(0, 10);
+    .slice(0, 20);
 }
 
 function loadLocalLeaderboard() {
   try {
     const raw = JSON.parse(localStorage.getItem(LEADERBOARD_LOCAL_KEY) || "[]");
-    return sortLeaderboardTop10(Array.isArray(raw) ? raw : []);
+    const cleaned = sortLeaderboardTop20(Array.isArray(raw) ? raw : []);
+    return cleaned;
   } catch {
     return [];
   }
 }
 
 function saveLocalLeaderboard(entries) {
-  const top10 = sortLeaderboardTop10(entries);
+  const top20 = sortLeaderboardTop20(entries);
   try {
-    localStorage.setItem(LEADERBOARD_LOCAL_KEY, JSON.stringify(top10));
+    localStorage.setItem(LEADERBOARD_LOCAL_KEY, JSON.stringify(top20));
   } catch {}
-  return top10;
+  return top20;
+}
+
+function loadLocalProfilePhoto(username) {
+  const key = safeLeaderboardDocId(username);
+  if (!key) return "";
+  try {
+    const raw = localStorage.getItem(`${PROFILE_LOCAL_PREFIX}${key}`) || "";
+    return raw.startsWith("data:image/") && raw.length <= MAX_PHOTO_CHARS ? raw : "";
+  } catch {
+    return "";
+  }
+}
+
+function saveLocalProfilePhoto(username, photoBase64) {
+  const key = safeLeaderboardDocId(username);
+  if (!key) return;
+  try {
+    if (photoBase64 && photoBase64.startsWith("data:image/") && photoBase64.length <= MAX_PHOTO_CHARS) {
+      localStorage.setItem(`${PROFILE_LOCAL_PREFIX}${key}`, photoBase64);
+    }
+  } catch {}
+}
+
+async function fetchRemoteProfilePhoto(username) {
+  const docId = safeLeaderboardDocId(username);
+  if (!docId || isDemoUsername(docId)) return "";
+  try {
+    const res = await fetch(`${PROFILES_REST_URL}/${encodeURIComponent(docId)}`, {
+      method: "GET",
+      headers: { Accept: "application/json" }
+    });
+    if (!res.ok) return "";
+    const data = await res.json();
+    const raw = String(data?.fields?.photoBase64?.stringValue || "");
+    if (raw.startsWith("data:image/") && raw.length <= MAX_PHOTO_CHARS) {
+      saveLocalProfilePhoto(username, raw);
+      return raw;
+    }
+  } catch {}
+  return "";
+}
+
+async function cropAndCompressImageFile(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error("Could not read image."));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error("Invalid image file."));
+      img.onload = () => {
+        const side = Math.min(img.naturalWidth || img.width, img.naturalHeight || img.height);
+        const sx = Math.max(0, Math.floor(((img.naturalWidth || img.width) - side) / 2));
+        const sy = Math.max(0, Math.floor(((img.naturalHeight || img.height) - side) / 2));
+        let target = Math.min(side, 320);
+        const maxBytes = 200 * 1024;
+        const canvas = document.createElement("canvas");
+        const ctx = canvas.getContext("2d");
+        while (target >= 96) {
+          canvas.width = target;
+          canvas.height = target;
+          ctx.clearRect(0, 0, target, target);
+          ctx.drawImage(img, sx, sy, side, side, 0, 0, target, target);
+          for (let q = 0.82; q >= 0.30; q -= 0.12) {
+            const dataUrl = canvas.toDataURL("image/jpeg", Number(q.toFixed(2)));
+            const approxBytes = Math.ceil((dataUrl.split(",")[1] || "").length * 0.75);
+            if (approxBytes <= maxBytes && dataUrl.length <= MAX_PHOTO_CHARS) {
+              return resolve(dataUrl);
+            }
+          }
+          target = Math.floor(target * 0.75);
+        }
+        reject(new Error("Photo is too large even after compression."));
+      };
+      img.src = String(reader.result || "");
+    };
+    reader.readAsDataURL(file);
+  });
 }
 
 function parseFirestoreLeaderboardDoc(docItem) {
   const f = docItem?.fields || {};
   const idPart = String(docItem?.name || "").split("/").pop() || "";
-  const username = cleanLeaderboardUsername(f.username?.stringValue || idPart || "Player") || "Player";
+  const username = cleanLeaderboardUsername(f.username?.stringValue || idPart || "");
+  if (username.length < 2 || isDemoUsername(username)) return null;
   const points = Number(f.points?.integerValue ?? f.points?.doubleValue ?? 0);
   const wins = Number(f.wins?.integerValue ?? f.wins?.doubleValue ?? 0);
+  const slips = Number(f.slips?.integerValue ?? f.slips?.doubleValue ?? 0);
+  const rawPhoto = String(f.photoBase64?.stringValue || "");
+  const photoBase64 = rawPhoto.startsWith("data:image/") && rawPhoto.length <= MAX_PHOTO_CHARS ? rawPhoto : "";
   return {
     id: idPart || safeLeaderboardDocId(username),
     username,
+    photoBase64,
     points: Number.isFinite(points) ? Math.max(0, Math.round(points)) : 0,
     wins: Number.isFinite(wins) ? Math.max(0, Math.round(wins)) : 0,
-    date: String(f.date?.stringValue || "")
+    slips: Number.isFinite(slips) ? Math.max(0, Math.round(slips)) : 0,
+    lastActive: String(f.lastActive?.stringValue || f.date?.stringValue || "")
   };
 }
 
@@ -136,20 +236,26 @@ function isWinningSlip(slip) {
   return legs.length > 0 && legs.every((l) => String(l?.status || l?.result || "").toUpperCase() === "WON");
 }
 
-function upsertLocalLeaderboardEntry({ username, points, wins = 1, date = new Date().toISOString() }) {
+function upsertLocalLeaderboardEntry({ username, points = 0, wins = 0, slips = 0, photoBase64 = "", lastActive = new Date().toISOString() }) {
   const cleanName = cleanLeaderboardUsername(username);
   const id = safeLeaderboardDocId(cleanName);
-  if (!id || cleanName.length < 2) return loadLocalLeaderboard();
+  if (!id || cleanName.length < 2 || isDemoUsername(cleanName)) return loadLocalLeaderboard();
   const current = loadLocalLeaderboard();
   const existing = current.find((e) => safeLeaderboardDocId(e.username) === id);
   const addPts = Math.min(5000, Math.max(0, Math.round(Number(points) || 0)));
   const addWins = Math.min(10, Math.max(0, Math.round(Number(wins) || 0)));
+  const addSlips = Math.min(20, Math.max(0, Math.round(Number(slips) || 0)));
+  const finalPhoto = photoBase64 && photoBase64.startsWith("data:image/") && photoBase64.length <= MAX_PHOTO_CHARS
+    ? photoBase64
+    : (existing?.photoBase64 || "");
   const nextEntry = {
     id,
     username: cleanName,
+    photoBase64: finalPhoto,
     points: Math.min(10000000, (existing ? existing.points : 0) + addPts),
     wins: Math.min(100000, (existing ? existing.wins : 0) + addWins),
-    date
+    slips: Math.min(100000, (existing ? existing.slips : 0) + addSlips),
+    lastActive
   };
   const merged = [nextEntry, ...current.filter((e) => safeLeaderboardDocId(e.username) !== id)];
   return saveLocalLeaderboard(merged);
@@ -157,7 +263,7 @@ function upsertLocalLeaderboardEntry({ username, points, wins = 1, date = new Da
 
 async function fetchGlobalLeaderboard() {
   state.leaderboardLoading = true;
-  if (state.route === "/ranks") render();
+  if (state.route === "/ranks" || state.route === "/account") render();
 
   // 1) Try Vercel serverless API (/api/leaderboard)
   try {
@@ -168,7 +274,7 @@ async function fetchGlobalLeaderboard() {
         state.leaderboard = saveLocalLeaderboard(data.leaderboard);
         state.leaderboardSource = "global";
         state.leaderboardLoading = false;
-        if (state.route === "/ranks") render();
+        if (state.route === "/ranks" || state.route === "/account") render();
         return state.leaderboard;
       }
     }
@@ -183,32 +289,76 @@ async function fetchGlobalLeaderboard() {
     if (fsRes.ok) {
       const data = await fsRes.json();
       const docs = Array.isArray(data?.documents) ? data.documents : [];
-      const parsed = docs.map(parseFirestoreLeaderboardDoc);
+      const parsed = docs.map(parseFirestoreLeaderboardDoc).filter(Boolean);
       state.leaderboard = saveLocalLeaderboard(parsed);
       state.leaderboardSource = "global";
       state.leaderboardLoading = false;
-      if (state.route === "/ranks") render();
+      if (state.route === "/ranks" || state.route === "/account") render();
       return state.leaderboard;
     }
   } catch {}
 
-  // 3) Offline / failure fallback: localStorage goldenodds_leaderboard (never blank if cached)
+  // 3) Offline / failure fallback: localStorage goldenodds_leaderboard
   state.leaderboard = loadLocalLeaderboard();
   state.leaderboardSource = "local";
   state.leaderboardLoading = false;
-  if (state.route === "/ranks") render();
+  if (state.route === "/ranks" || state.route === "/account") render();
   return state.leaderboard;
 }
 
-async function submitLeaderboardWin({ username, points, wins = 1, date = new Date().toISOString() }) {
+async function uploadProfilePhotoGlobal(username, photoBase64) {
   const cleanName = cleanLeaderboardUsername(username);
   const docId = safeLeaderboardDocId(cleanName);
-  const addPts = Math.min(5000, Math.max(10, Math.round(Number(points) || 10)));
-  const addWins = Math.min(10, Math.max(1, Math.round(Number(wins) || 1)));
-  if (!docId || cleanName.length < 2) return { ok: false, source: "invalid" };
+  if (!docId || isDemoUsername(docId) || !photoBase64) return false;
+  saveLocalProfilePhoto(cleanName, photoBase64);
+  state.profilePhoto = photoBase64;
+  state.leaderboard = upsertLocalLeaderboardEntry({ username: cleanName, points: 0, wins: 0, slips: 0, photoBase64 });
+  render();
+
+  const now = new Date().toISOString();
+  // Upload to Firestore profiles/{docId}
+  try {
+    const profilePatchUrl =
+      `${PROFILES_REST_URL}/${encodeURIComponent(docId)}` +
+      `?updateMask.fieldPaths=username&updateMask.fieldPaths=photoBase64&updateMask.fieldPaths=updatedAt`;
+    await fetch(profilePatchUrl, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        fields: {
+          username: { stringValue: cleanName },
+          photoBase64: { stringValue: photoBase64 },
+          updatedAt: { stringValue: now }
+        }
+      })
+    });
+  } catch {}
+
+  // Sync onto leaderboard entry too
+  const res = await submitLeaderboardWin({ username: cleanName, points: 0, wins: 0, slips: 0, photoBase64, date: now });
+  return Boolean(res.ok);
+}
+
+async function submitLeaderboardWin({ username, points = 0, wins = 0, slips = 0, photoBase64 = "", date = new Date().toISOString() }) {
+  const cleanName = cleanLeaderboardUsername(username);
+  const docId = safeLeaderboardDocId(cleanName);
+  const addPts = Math.min(5000, Math.max(0, Math.round(Number(points) || 0)));
+  const addWins = Math.min(10, Math.max(0, Math.round(Number(wins) || 0)));
+  const addSlips = Math.min(20, Math.max(0, Math.round(Number(slips) || 0)));
+  if (!docId || cleanName.length < 2 || isDemoUsername(docId)) return { ok: false, source: "invalid" };
+  const activePhoto = (photoBase64 && photoBase64.startsWith("data:image/"))
+    ? photoBase64
+    : loadLocalProfilePhoto(cleanName);
 
   // Immediately update local cache so offline users never lose their rank
-  state.leaderboard = upsertLocalLeaderboardEntry({ username: cleanName, points: addPts, wins: addWins, date });
+  state.leaderboard = upsertLocalLeaderboardEntry({
+    username: cleanName,
+    points: addPts,
+    wins: addWins,
+    slips: addSlips,
+    photoBase64: activePhoto,
+    lastActive: date
+  });
   render();
 
   // 1) Try Vercel serverless API (/api/leaderboard)
@@ -216,7 +366,15 @@ async function submitLeaderboardWin({ username, points, wins = 1, date = new Dat
     const apiRes = await fetch("/api/leaderboard", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ username: cleanName, points: addPts, wins: addWins, date })
+      body: JSON.stringify({
+        username: cleanName,
+        points: addPts,
+        wins: addWins,
+        slips: addSlips,
+        photoBase64: activePhoto,
+        lastActive: date,
+        date
+      })
     });
     if (apiRes.ok) {
       const data = await apiRes.json();
@@ -233,31 +391,43 @@ async function submitLeaderboardWin({ username, points, wins = 1, date = new Dat
   try {
     let prevPoints = 0;
     let prevWins = 0;
+    let prevSlips = 0;
+    let prevPhoto = "";
     const getRes = await fetch(`${LEADERBOARD_REST_URL}/${encodeURIComponent(docId)}`, {
       method: "GET",
       headers: { Accept: "application/json" }
     });
     if (getRes.ok) {
       const existing = parseFirestoreLeaderboardDoc(await getRes.json());
-      prevPoints = existing.points;
-      prevWins = existing.wins;
+      if (existing) {
+        prevPoints = existing.points;
+        prevWins = existing.wins;
+        prevSlips = existing.slips;
+        prevPhoto = existing.photoBase64;
+      }
     }
     const nextPoints = Math.min(10000000, prevPoints + addPts);
     const nextWins = Math.min(100000, prevWins + addWins);
-    const patchUrl =
-      `${LEADERBOARD_REST_URL}/${encodeURIComponent(docId)}` +
-      `?updateMask.fieldPaths=username&updateMask.fieldPaths=points&updateMask.fieldPaths=wins&updateMask.fieldPaths=date`;
-    const patchRes = await fetch(patchUrl, {
+    const nextSlips = Math.min(100000, prevSlips + addSlips);
+    const finalPhoto = activePhoto || prevPhoto || "";
+    const maskParts = ["username", "points", "wins", "slips", "lastActive", "date"];
+    const fields = {
+      username: { stringValue: cleanName },
+      points: { integerValue: String(nextPoints) },
+      wins: { integerValue: String(nextWins) },
+      slips: { integerValue: String(nextSlips) },
+      lastActive: { stringValue: date },
+      date: { stringValue: date }
+    };
+    if (finalPhoto && finalPhoto.startsWith("data:image/") && finalPhoto.length <= MAX_PHOTO_CHARS) {
+      fields.photoBase64 = { stringValue: finalPhoto };
+      maskParts.push("photoBase64");
+    }
+    const maskQuery = maskParts.map((k) => `updateMask.fieldPaths=${k}`).join("&");
+    const patchRes = await fetch(`${LEADERBOARD_REST_URL}/${encodeURIComponent(docId)}?${maskQuery}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        fields: {
-          username: { stringValue: cleanName },
-          points: { integerValue: String(nextPoints) },
-          wins: { integerValue: String(nextWins) },
-          date: { stringValue: date }
-        }
-      })
+      body: JSON.stringify({ fields })
     });
     if (patchRes.ok) {
       await fetchGlobalLeaderboard();
@@ -362,13 +532,17 @@ function saveLocalUserData(usernameKey) {
 
 function applyLocalSessionToState(session) {
   const user = buildLocalUser(session);
+  const users = readLocalUsers();
+  const createdAt = users[user.uid]?.createdAt || session.loggedInAt || Date.now();
   state.user = user;
   state.profile = {
     name: user.displayName,
     username: user.username,
     role: "USER",
+    createdAt,
     defaultBookie: state.defaultBookie
   };
+  state.profilePhoto = loadLocalProfilePhoto(user.displayName);
   const data = loadLocalUserData(user.uid);
   state.savedSlips = data.savedSlips;
   state.mySlips = data.mySlips;
@@ -377,6 +551,14 @@ function applyLocalSessionToState(session) {
   state.devices = [];
   state.authError = "";
   state.authNotice = "";
+  if (!state.profilePhoto) {
+    fetchRemoteProfilePhoto(user.displayName).then((remote) => {
+      if (remote && state.user?.uid === user.uid) {
+        state.profilePhoto = remote;
+        render();
+      }
+    });
+  }
 }
 
 function loadLocalManualSlips() {
@@ -455,6 +637,7 @@ const state = {
   slipRouteParams: null,
   user: null,
   profile: null,
+  profilePhoto: "",
   deviceId: getOrCreateDeviceId(),
   deviceName: detectDeviceName(),
   defaultBookie: localDraft.defaultBookie,
@@ -852,7 +1035,9 @@ function attachPublicListeners() {
   );
 
   onSnapshot(collection(db, "tipsters"), (snap) => {
-    state.tipsters = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+    state.tipsters = snap.docs
+      .map((d) => ({ id: d.id, ...d.data() }))
+      .filter((t) => !isDemoUsername(t.id) && !isDemoUsername(t.name));
     render();
   }, () => {});
 
@@ -1693,7 +1878,7 @@ const actions = {
     const slipStatus = slipWon ? "WON" : "PENDING";
     const winPoints = Math.min(5000, Math.max(10, Math.round(totalOdds * 10)));
     if (state.user.isLocal) {
-      state.savedSlips = [{ ...localRecord, status: slipStatus }, ...(state.savedSlips || []).filter((x) => x.code !== slip.code)].slice(0, 50);
+      state.savedSlips = [{ ...localRecord, authorUsername: tipsterName, status: slipStatus }, ...(state.savedSlips || []).filter((x) => x.code !== slip.code)].slice(0, 50);
       state.mySlips = [
         {
           id,
@@ -1716,12 +1901,20 @@ const actions = {
         ...(state.history || [])
       ].slice(0, 50);
       saveLocalUserData(userId);
-      if (slipWon) {
-        const res = await submitLeaderboardWin({ username: tipsterName, points: winPoints, wins: 1 });
-        showToast(res.ok ? `WIN saved! +${winPoints} pts on Global Leaderboard.` : `WIN saved locally (+${winPoints} pts).`);
-      } else {
-        showToast(`Saved under ${tipsterName}!`);
-      }
+      const addPts = slipWon ? winPoints : 10;
+      const addWins = slipWon ? 1 : 0;
+      const res = await submitLeaderboardWin({
+        username: tipsterName,
+        points: addPts,
+        wins: addWins,
+        slips: 1,
+        photoBase64: state.profilePhoto || ""
+      });
+      showToast(
+        res.ok
+          ? `Saved by ${tipsterName}! (+${addPts} pts on Global Leaderboard)`
+          : `Saved by ${tipsterName} locally (+${addPts} pts).`
+      );
       render();
       return;
     }
@@ -1898,11 +2091,23 @@ const actions = {
       const session = { username: key, displayName, loggedInAt: Date.now() };
       saveLocalSession(session);
       applyLocalSessionToState(session);
+      fetchGlobalLeaderboard();
       showToast(`Welcome, ${displayName}`);
       render();
     } catch {
       state.authError = "Could not create account on this browser.";
       render();
+    }
+  },
+  async uploadProfilePhoto(file) {
+    if (!state.user || !file) return;
+    try {
+      const dataUrl = await cropAndCompressImageFile(file);
+      const name = state.profile?.name || state.user.displayName || state.user.username;
+      const ok = await uploadProfilePhotoGlobal(name, dataUrl);
+      showToast(ok ? "Profile photo updated!" : "Photo saved on this phone (offline).");
+    } catch (err) {
+      showToast(err?.message || "Could not process photo.");
     }
   },
   async localLogin(rawUsername, password) {
@@ -1931,6 +2136,7 @@ const actions = {
       const session = { username: key, displayName, loggedInAt: Date.now() };
       saveLocalSession(session);
       applyLocalSessionToState(session);
+      fetchGlobalLeaderboard();
       showToast(`Welcome, ${displayName}`);
       render();
     } catch {
@@ -1943,6 +2149,7 @@ const actions = {
     saveLocalSession(null);
     state.user = null;
     state.profile = null;
+    state.profilePhoto = "";
     state.mySlips = [];
     state.savedSlips = [];
     state.convertedCodes = [];
@@ -1983,11 +2190,28 @@ function updateHeaderAndNav() {
   const avatar = document.getElementById("mobile-avatar-btn");
   const sideLabel = document.getElementById("side-account-label");
   if (state.user) {
-    const nm = state.profile?.name || state.user.displayName || state.user.email || "GO";
-    if (avatar) avatar.textContent = nm.slice(0, 2).toUpperCase();
+    const nm = state.profile?.name || state.user.displayName || state.user.username || "GO";
+    const initial = nm.trim().charAt(0).toUpperCase() || "G";
+    if (avatar) {
+      clear(avatar);
+      if (state.profilePhoto) {
+        const img = document.createElement("img");
+        img.src = state.profilePhoto;
+        img.alt = nm;
+        img.className = "avatar-img";
+        avatar.appendChild(img);
+      } else {
+        avatar.textContent = initial;
+      }
+      avatar.title = nm;
+    }
     if (sideLabel) sideLabel.textContent = nm.split(" ")[0].slice(0, 14);
   } else {
-    if (avatar) avatar.textContent = "GO";
+    if (avatar) {
+      clear(avatar);
+      avatar.textContent = "GO";
+      avatar.title = "Account";
+    }
     if (sideLabel) sideLabel.textContent = "Account";
   }
 

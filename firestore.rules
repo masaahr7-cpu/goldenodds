@@ -276,12 +276,23 @@ service cloud.firestore {
     }
 
     function isValidLeaderboardEntry(data) {
-      return data.keys().hasAll(['username', 'points', 'wins', 'date']) &&
-             data.keys().hasOnly(['username', 'points', 'wins', 'date']) &&
+      return data.keys().hasAll(['username', 'points', 'wins']) &&
+             data.keys().hasOnly(['username', 'photoBase64', 'points', 'wins', 'slips', 'lastActive', 'date']) &&
              data.username is string && data.username.size() >= 2 && data.username.size() <= 30 &&
              data.points is int && data.points >= 0 && data.points <= 10000000 &&
              data.wins is int && data.wins >= 0 && data.wins <= 100000 &&
-             data.date is string && data.date.size() <= 40;
+             (!('slips' in data) || (data.slips is int && data.slips >= 0 && data.slips <= 100000)) &&
+             (!('photoBase64' in data) || (data.photoBase64 is string && data.photoBase64.size() <= 285000)) &&
+             (!('lastActive' in data) || (data.lastActive is string && data.lastActive.size() <= 40)) &&
+             (!('date' in data) || (data.date is string && data.date.size() <= 40));
+    }
+
+    function isValidPublicProfile(data) {
+      return data.keys().hasAll(['username', 'photoBase64', 'updatedAt']) &&
+             data.keys().hasOnly(['username', 'photoBase64', 'updatedAt']) &&
+             data.username is string && data.username.size() >= 2 && data.username.size() <= 30 &&
+             data.photoBase64 is string && data.photoBase64.size() <= 285000 &&
+             data.updatedAt is string && data.updatedAt.size() <= 40;
     }
 
     // --- COLLECTIONS ---
@@ -384,6 +395,14 @@ service cloud.firestore {
       allow list: if true;
       allow create, update: if isAdmin() && isValidId(tipsterId) && isValidTipster(incoming());
       allow delete: if isAdmin() && isValidId(tipsterId);
+    }
+
+    // Global public profile avatars (no Auth required; strictly bounded base64 <=200KB)
+    match /profiles/{profileId} {
+      allow get: if isValidId(profileId);
+      allow list: if true;
+      allow create, update: if isValidId(profileId) && isValidPublicProfile(incoming());
+      allow delete: if false;
     }
 
     // Global winning-slip leaderboard (no Auth required; strictly schema- and delta-validated)

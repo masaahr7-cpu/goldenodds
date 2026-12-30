@@ -42,7 +42,9 @@ import com.example.data.model.SyncedFavourite
 import com.example.data.model.SyncedHistoryItem
 import com.example.data.model.enrichSlipWithLiveMatches
 import com.example.data.remote.FirebaseService
+import com.example.data.remote.GlobalLeaderboardEntry
 import com.google.firebase.auth.FirebaseUser
+import kotlin.math.roundToInt
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -162,6 +164,18 @@ class GoldenOddsViewModel(
     private val _authNotice = MutableStateFlow<String?>(null)
     val authNotice: StateFlow<String?> = _authNotice.asStateFlow()
 
+    private val _globalLeaderboard = MutableStateFlow<List<GlobalLeaderboardEntry>>(emptyList())
+    val globalLeaderboard: StateFlow<List<GlobalLeaderboardEntry>> = _globalLeaderboard.asStateFlow()
+
+    private val _leaderboardIsGlobal = MutableStateFlow(true)
+    val leaderboardIsGlobal: StateFlow<Boolean> = _leaderboardIsGlobal.asStateFlow()
+
+    private val _leaderboardLoading = MutableStateFlow(false)
+    val leaderboardLoading: StateFlow<Boolean> = _leaderboardLoading.asStateFlow()
+
+    private val _currentUserPhotoBase64 = MutableStateFlow("")
+    val currentUserPhotoBase64: StateFlow<String> = _currentUserPhotoBase64.asStateFlow()
+
     private var activeSyncUid: String? = null
     private var syncJob: Job? = null
     private var lastAppliedAccaFingerprint: String = ""
@@ -279,6 +293,7 @@ class GoldenOddsViewModel(
             repository.ensureSeeded()
             loadLiveDate(LiveDateOption.TODAY, force = true, silent = true)
             loadTrendingSlips()
+            refreshGlobalLeaderboard()
         }
         // Attach real-time Firestore snapshot listeners (onSnapshot) for live cloud sync
         viewModelScope.launch {
@@ -301,6 +316,11 @@ class GoldenOddsViewModel(
         }
         viewModelScope.launch {
             currentProfile.collect { profile ->
+                if (profile != null) {
+                    _currentUserPhotoBase64.value = repository.loadProfilePhoto(profile.name)
+                } else {
+                    _currentUserPhotoBase64.value = ""
+                }
                 val authUid = repository.firebase.auth.currentUser?.uid
                 if (profile != null && authUid == profile.id) {
                     startAccountSync(authUid)
@@ -308,6 +328,36 @@ class GoldenOddsViewModel(
                     stopAccountSync()
                 }
             }
+        }
+    }
+
+    fun refreshGlobalLeaderboard() {
+        viewModelScope.launch {
+            _leaderboardLoading.value = true
+            val cached = repository.loadLocalLeaderboard()
+            if (cached.isNotEmpty() && _globalLeaderboard.value.isEmpty()) {
+                _globalLeaderboard.value = cached
+            }
+            val (entries, isGlobal) = repository.fetchGlobalLeaderboard()
+            _globalLeaderboard.value = entries
+            _leaderboardIsGlobal.value = isGlobal
+            _leaderboardLoading.value = false
+        }
+    }
+
+    fun updateProfilePhoto(photoBase64: String) {
+        val profile = currentProfile.value ?: return
+        if (photoBase64.isBlank()) return
+        _currentUserPhotoBase64.value = photoBase64
+        viewModelScope.launch {
+            repository.saveProfilePhoto(profile.name, photoBase64)
+                .onSuccess {
+                    showMessage("Profile photo updated!")
+                    refreshGlobalLeaderboard()
+                }
+                .onFailure {
+                    showMessage("Saved on this phone (offline — will sync later).")
+                }
         }
     }
 
@@ -408,6 +458,9 @@ class GoldenOddsViewModel(
         _currentScreen.value = screen
         if (screen == AppScreen.PASTE_SLIP) {
             loadTrendingSlips()
+        }
+        if (screen == AppScreen.RANKS || screen == AppScreen.ACCOUNT) {
+            refreshGlobalLeaderboard()
         }
     }
 
@@ -1015,10 +1068,22 @@ class GoldenOddsViewModel(
     fun saveActivePastedSlip(slip: PastedSlipData) {
         viewModelScope.launch {
             repository.savePastedSlip(slip)
-            if (currentProfile.value == null) {
-                showMessage("Saved ${slip.code} on this device! Sign in to sync to Leaderboard.")
+            val profile = currentProfile.value
+            if (profile == null) {
+                showMessage("Saved ${slip.code} on this device! Sign in to rank globally.")
             } else {
-                showMessage("Saved ${slip.code} to My Slips & Leaderboard!")
+                val allWon = slip.legs.isNotEmpty() && slip.legs.all { it.status.name.equals("WON", ignoreCase = true) }
+                val addPoints = if (allWon) maxOf(10, (slip.totalOdds * 10).roundToInt()) else 10
+                val addWins = if (allWon) 1 else 0
+                val (entries, isGlobal) = repository.recordLeaderboardActivity(
+                    username = profile.name,
+                    addPoints = addPoints,
+                    addWins = addWins,
+                    addSlips = 1
+                )
+                _globalLeaderboard.value = entries
+                _leaderboardIsGlobal.value = isGlobal
+                showMessage("Saved ${slip.code} by ${profile.name} (+$addPoints pts)!")
             }
         }
     }
@@ -1310,8 +1375,16 @@ class GoldenOddsViewModel(
                 isSlipOfDay = isSlipOfDay,
                 asAiBot = asAiBot
             )
+            val (entries, isGlobal) = repository.recordLeaderboardActivity(
+                username = profile.name,
+                addPoints = 10,
+                addWins = 0,
+                addSlips = 1
+            )
+            _globalLeaderboard.value = entries
+            _leaderboardIsGlobal.value = isGlobal
             _currentScreen.value = AppScreen.HOME
-            showMessage("Slip published at top of Upcoming Slips!")
+            showMessage("Slip published by ${profile.name} (+10 pts)!")
         }
     }
 
@@ -1368,7 +1441,10 @@ class GoldenOddsViewModel(
             _isSendingAuth.value = true
             repository.localCreateAccount(rawUsername, password)
                 .onSuccess { profile ->
+                    _currentUserPhotoBase64.value = ""
                     _isSendingAuth.value = false
+                    _currentScreen.value = AppScreen.ACCOUNT
+                    refreshGlobalLeaderboard()
                     showMessage("Welcome, ${profile.name}")
                 }
                 .onFailure { err ->
@@ -1386,6 +1462,8 @@ class GoldenOddsViewModel(
             repository.localLogin(rawUsername, password)
                 .onSuccess { profile ->
                     _isSendingAuth.value = false
+                    _currentUserPhotoBase64.value = repository.loadProfilePhoto(profile.name)
+                    refreshGlobalLeaderboard()
                     showMessage("Welcome, ${profile.name}")
                 }
                 .onFailure { err ->
@@ -1478,8 +1556,24 @@ class GoldenOddsViewModel(
     // Admin actions
     fun setSlipStatus(slipId: Long, status: String) {
         viewModelScope.launch {
+            val targetSlip = allSlips.value.firstOrNull { it.slip.id == slipId }
+            val wasWon = targetSlip?.slip?.status.equals("WON", ignoreCase = true)
             repository.setSlipStatusAndRecalculate(slipId, status)
-            showMessage("Slip marked $status & tipster stats recalculated.")
+            if (status.equals("WON", ignoreCase = true) && !wasWon && targetSlip != null) {
+                val authorName = targetSlip.slip.tipsterName.ifBlank { currentProfile.value?.name.orEmpty() }
+                if (authorName.isNotBlank()) {
+                    val winPts = maxOf(10, (targetSlip.slip.totalOdds * 10).roundToInt())
+                    val (entries, isGlobal) = repository.recordLeaderboardActivity(
+                        username = authorName,
+                        addPoints = winPts,
+                        addWins = 1,
+                        addSlips = 0
+                    )
+                    _globalLeaderboard.value = entries
+                    _leaderboardIsGlobal.value = isGlobal
+                }
+            }
+            showMessage("Slip marked $status & leaderboard updated.")
         }
     }
 

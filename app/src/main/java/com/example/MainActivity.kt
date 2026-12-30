@@ -147,6 +147,10 @@ private fun GoldenOddsRoot(
     val favourites by vm.favourites.collectAsStateWithLifecycle()
     val convertedCodes by vm.convertedCodes.collectAsStateWithLifecycle()
     val historyItems by vm.historyItems.collectAsStateWithLifecycle()
+    val globalLeaderboard by vm.globalLeaderboard.collectAsStateWithLifecycle()
+    val leaderboardIsGlobal by vm.leaderboardIsGlobal.collectAsStateWithLifecycle()
+    val leaderboardLoading by vm.leaderboardLoading.collectAsStateWithLifecycle()
+    val currentUserPhotoBase64 by vm.currentUserPhotoBase64.collectAsStateWithLifecycle()
 
     LaunchedEffect(initialDeepLink) {
         if (initialDeepLink != null) {
@@ -200,7 +204,8 @@ private fun GoldenOddsRoot(
         tipsters.firstOrNull { it.id == selectedTipsterId }
     }
 
-    val avatarText = profile?.avatar ?: "PA"
+    val avatarText = profile?.name?.firstOrNull()?.uppercaseChar()?.toString() ?: "GO"
+    val headerUsername = profile?.name.orEmpty()
     val isAdminRole = profile?.role in listOf("founder", "admin")
     val showBottomNav = screen in listOf(
         AppScreen.HOME,
@@ -295,6 +300,8 @@ private fun GoldenOddsRoot(
                 when (screen) {
                     AppScreen.HOME -> HomeScreen(
                         avatarText = avatarText,
+                        avatarPhotoBase64 = currentUserPhotoBase64,
+                        headerUsername = headerUsername,
                         unreadCount = unreadCount,
                         slipOfDay = slipOfDay,
                         upcomingSlips = upcomingSlips,
@@ -393,10 +400,11 @@ private fun GoldenOddsRoot(
                     )
 
                     AppScreen.RANKS -> RanksScreen(
-                        tipsters = tipsters,
-                        followedTipsterIds = followedIds,
-                        onToggleFollow = vm::toggleFollow,
-                        onOpenTipsterProfile = vm::openTipsterProfile
+                        globalLeaderboard = globalLeaderboard,
+                        leaderboardIsGlobal = leaderboardIsGlobal,
+                        leaderboardLoading = leaderboardLoading,
+                        currentUsername = profile?.name.orEmpty(),
+                        onRefreshLeaderboard = vm::refreshGlobalLeaderboard
                     )
 
                     AppScreen.ACCOUNT -> {
@@ -406,6 +414,8 @@ private fun GoldenOddsRoot(
                         }
                         AccountScreen(
                             currentProfile = profile,
+                            currentUserPhotoBase64 = currentUserPhotoBase64,
+                            globalLeaderboard = globalLeaderboard,
                             mySlips = mySlips,
                             savedAccasCount = savedAccas.size,
                             savedPastedSlips = pasteSlipState.savedSlips,
@@ -420,6 +430,7 @@ private fun GoldenOddsRoot(
                             isSendingAuth = isSendingAuth,
                             onLocalCreateAccount = vm::localCreateAccount,
                             onLocalLogin = vm::localLogin,
+                            onUpdateProfilePhoto = vm::updateProfilePhoto,
                             onLogoutDevice = vm::logoutDevice,
                             onLogoutAllOtherDevices = vm::logoutAllOtherDevices,
                             onOpenSavedSlip = { bookieName, code ->

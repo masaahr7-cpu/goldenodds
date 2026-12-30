@@ -50,17 +50,10 @@ abstract class GoldenOddsDatabase : RoomDatabase() {
 
 object GoldenOddsSeeder {
     suspend fun seedIfEmpty(dao: GoldenOddsDao) = withContext(Dispatchers.IO) {
-        val now = System.currentTimeMillis()
-
-        if (dao.countSlips() == 0) {
-            seedCore(dao, now)
-        }
-        if (dao.countNapPicks() == 0) {
-            dao.upsertNapPicks(defaultNapPicks(now))
-        }
-        if (dao.countOddsComparisons() == 0) {
-            dao.upsertOddsComparisons(defaultOddsComparisons())
-        }
+        // Production launch: remove all demo/fake tipsters, profiles, and hardcoded slips
+        dao.deleteDemoSlips()
+        dao.deleteDemoTipsters()
+        dao.deleteDemoProfiles()
     }
 
     private suspend fun seedCore(dao: GoldenOddsDao, now: Long) {
