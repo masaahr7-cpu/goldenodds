@@ -1,8 +1,9 @@
-const CACHE_NAME = "goldenodds-web-v26";
+const CACHE_NAME = "goldenodds-web-v22";
 const SHELL_ASSETS = [
   "/",
   "/index.html",
   "/styles.css",
+  "/icons.js",
   "/config.js",
   "/dom.js",
   "/live-feed.js",
@@ -20,6 +21,12 @@ const SHELL_ASSETS = [
   "/icons/icon-512.png",
   "/icons/golden-ai-avatar.svg"
 ];
+
+self.addEventListener("message", (event) => {
+  if (event.data && event.data.type === "SKIP_WAITING") {
+    self.skipWaiting();
+  }
+});
 
 self.addEventListener("install", (event) => {
   event.waitUntil(

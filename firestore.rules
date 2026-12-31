@@ -279,11 +279,12 @@ service cloud.firestore {
 
     function isValidLeaderboardEntry(data) {
       return data.keys().hasAll(['username', 'points', 'wins']) &&
-             data.keys().hasOnly(['uid', 'username', 'photoURL', 'photoBase64', 'points', 'wins', 'slips', 'isOnline', 'lastActive', 'date']) &&
+             data.keys().hasOnly(['uid', 'username', 'photoURL', 'photoBase64', 'points', 'wins', 'losses', 'slips', 'isOnline', 'lastActive', 'date']) &&
              (!('uid' in data) || (data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128)) &&
              data.username is string && data.username.size() >= 2 && data.username.size() <= 40 &&
              data.points is int && data.points >= 0 && data.points <= 10000000 &&
              data.wins is int && data.wins >= 0 && data.wins <= 100000 &&
+             (!('losses' in data) || (data.losses is int && data.losses >= 0 && data.losses <= 100000)) &&
              (!('slips' in data) || (data.slips is int && data.slips >= 0 && data.slips <= 100000)) &&
              (!('isOnline' in data) || data.isOnline is bool) &&
              (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 500)) &&
@@ -322,7 +323,7 @@ service cloud.firestore {
              data.matches is list && data.matches.size() >= 1 && data.matches.size() <= 6 &&
              (data.totalOdds is int || data.totalOdds is float) && data.totalOdds >= 1 && data.totalOdds <= 500 &&
              (data.confidence is int || data.confidence is float) && data.confidence >= 0 && data.confidence <= 100 &&
-             data.status is string && data.status in ['pending', 'won', 'lost'];
+             data.status is string && data.status in ['pending', 'won', 'lost', 'void'];
     }
 
     function isValidWonSlip(data) {
@@ -483,7 +484,7 @@ service cloud.firestore {
                        (request.auth.uid == entryId || entryId == 'golden-ai-bot' || isAdmin()) &&
                        isValidLeaderboardEntry(incoming()) &&
                        incoming().points >= 0 &&
-                       incoming().wins >= existing().wins &&
+                       (isAdmin() || incoming().wins >= existing().wins) &&
                        (incoming().points - existing().points) <= 5000 &&
                        (existing().points - incoming().points) <= 50 &&
                        incoming().wins - existing().wins <= 10;
@@ -505,11 +506,18 @@ service cloud.firestore {
                                incoming().keys().hasAll(['type', 'legs', 'totalOdds', 'status']) &&
                                incoming().legs is list && incoming().legs.size() >= 1 && incoming().legs.size() <= 15 &&
                                (incoming().totalOdds is int || incoming().totalOdds is float) && incoming().totalOdds >= 1.0 && incoming().totalOdds <= 100000.0 &&
-                               incoming().status is string && incoming().status in ['pending', 'won', 'lost', 'PENDING', 'WON', 'LOST'] &&
+                               incoming().status is string && incoming().status in ['pending', 'won', 'lost', 'void', 'PENDING', 'WON', 'LOST', 'VOID'] &&
                                (
                                  (incoming().type == 'admin' && isAdmin()) ||
                                  (incoming().type == 'ai' && isSignedIn())
                                );
+      allow delete: if isAdmin();
+    }
+
+    // Admin daily slips archive (read open; admin write for publishing & settlement)
+    match /adminSlips/{dateKey} {
+      allow read: if true;
+      allow create, update: if isAdmin() && isValidId(dateKey);
       allow delete: if isAdmin();
     }
 

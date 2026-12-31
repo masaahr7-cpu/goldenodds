@@ -1,16 +1,25 @@
-<!-- deploy fix 2026 -->
+<!-- goldenodds-web-v22 -->
 <!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-  <meta name="theme-color" content="#000000" />
+  <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate" />
+  <meta http-equiv="Pragma" content="no-cache" />
+  <meta http-equiv="Expires" content="0" />
+  <meta name="theme-color" content="#0D0D0D" />
   <meta name="color-scheme" content="dark" />
+  <meta name="app-version" content="goldenodds-web-v22" />
 
   <title>GOLDENODDS — Read the Game. Beat the Odds.</title>
-  <meta name="description" content="GOLDENODDS football slips, live scores, tipster rankings, My Acca builder, Paste Slip viewer, and booking code converter — synced live across Android, Web, and iOS." />
+  <meta name="description" content="GOLDENODDS daily betting tips, live scores, tipster rankings, My Acca builder, Paste Slip viewer, and booking code converter — synced live across Android, Web, and iOS." />
   <meta name="robots" content="index, follow" />
   <link id="canonical-link" rel="canonical" href="https://goldenoddz.com/" />
+
+  <!-- Typography: Inter & Manrope -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&family=Manrope:wght@600;700;800&display=swap" rel="stylesheet" />
 
   <!-- PWA & iOS Home Screen -->
   <link rel="manifest" href="/manifest.json" />
@@ -26,7 +35,7 @@
   <meta property="og:type" content="website" />
   <meta property="og:site_name" content="GOLDENODDS" />
   <meta property="og:title" content="GOLDENODDS — Read the Game. Beat the Odds." />
-  <meta property="og:description" content="Live football scores, daily slips, tipster rankings, Paste Slip viewer, and code converter synced across Android, Web &amp; iOS." />
+  <meta property="og:description" content="Daily Admin &amp; Golden AI betting tips, live football scores, tipster rankings, and won slips synced in real time." />
   <meta property="og:url" content="https://goldenoddz.com/" />
   <meta property="og:image" content="https://goldenoddz.com/icons/og-share.png" />
   <meta property="og:image:width" content="1200" />
@@ -35,7 +44,7 @@
   <!-- Twitter Card -->
   <meta name="twitter:card" content="summary_large_image" />
   <meta name="twitter:title" content="GOLDENODDS — Read the Game. Beat the Odds." />
-  <meta name="twitter:description" content="Live football scores, daily slips, tipster rankings, Paste Slip viewer, and code converter." />
+  <meta name="twitter:description" content="Daily Admin &amp; Golden AI betting tips, live scores, tipster rankings, and won slips." />
   <meta name="twitter:image" content="https://goldenoddz.com/icons/og-share.png" />
 
   <!-- Structured Data -->
@@ -45,51 +54,90 @@
     "@type": "WebApplication",
     "name": "GOLDENODDS",
     "url": "https://goldenoddz.com",
-    "description": "Football slips, live scores, tipster rankings, accumulator builder, and booking code converter.",
+    "description": "Football betting tips, live scores, tipster rankings, accumulator builder, and booking code converter.",
     "applicationCategory": "SportsApplication",
     "operatingSystem": "Web, iOS, Android",
     "offers": { "@type": "Offer", "price": "0", "priceCurrency": "TZS" }
   }
   </script>
 
-  <link rel="stylesheet" href="/styles.css" />
+  <link rel="stylesheet" href="/styles.css?v=goldenodds-web-v22" />
 </head>
 <body>
-  <div class="layout-shell">
-    <!-- Desktop Left Sidebar (>= 900px) -->
-    <aside class="sidebar-left" aria-label="Primary navigation">
+  <!-- New Version Update Banner -->
+  <div id="update-banner" class="update-banner hidden" role="alert">
+    <span>New version available (v22) — Tap to Refresh</span>
+    <button id="update-refresh-btn" class="btn btn-gold btn-sm" type="button">Refresh Now</button>
+  </div>
+
+  <!-- Desktop Top Navigation Bar (>= 1024px) -->
+  <header class="desktop-topnav" aria-label="Desktop navigation">
+    <div class="desktop-topnav-inner">
       <div class="brand-lockup" data-nav="/" role="button" tabindex="0">
-        <img class="brand-icon" src="/icons/icon-192.png" alt="GOLDENODDS crown" width="38" height="38" />
+        <img class="brand-icon" src="/icons/icon-192.png" alt="GOLDENODDS logo" width="38" height="38" />
         <div>
           <div class="brand-name">GOLDENODDS</div>
           <div class="brand-tagline">Read the Game. Beat the Odds.</div>
         </div>
       </div>
 
-      <button class="side-nav-btn" data-nav="/" type="button"><span>&#8962;</span><span>Home</span></button>
-      <button class="side-nav-btn" data-nav="/live" type="button"><span>&#9679;</span><span>Live Stats</span></button>
-      <button class="side-nav-btn" data-nav="/paste-slip" type="button"><span>&#128203;</span><span>Paste Slip</span></button>
-      <button class="side-nav-btn" data-nav="/converter" type="button"><span>&#8646;</span><span>Converter</span></button>
-      <button class="side-nav-btn" data-nav="/community" type="button"><span>&#127942;</span><span>Won Slips</span></button>
-      <button class="side-nav-btn" data-nav="/battles" type="button"><span>&#9876;</span><span>Tipster Battles</span></button>
-      <button class="side-nav-btn" data-nav="/ranks" type="button"><span>&#9733;</span><span>Tipsters &amp; Ranks</span></button>
-      <button class="side-nav-btn" data-nav="/my-slips" type="button"><span>&#9776;</span><span>My Slips</span></button>
-      <button class="side-nav-btn" data-nav="/account" type="button"><span>&#128100;</span><span id="side-account-label">Account</span></button>
+      <nav class="topnav-links" aria-label="Main sections">
+        <button class="topnav-btn" data-nav="/" type="button">
+          <svg class="go-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V20a1 1 0 0 0 1 1h4v-6h4v6h4a1 1 0 0 0 1-1V9.5"/></svg>
+          <span>Home</span>
+        </button>
+        <button class="topnav-btn" data-nav="/history" type="button">
+          <svg class="go-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/></svg>
+          <span>History</span>
+        </button>
+        <button class="topnav-btn" data-nav="/community" type="button">
+          <svg class="go-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+          <span>Community</span>
+        </button>
+        <button class="topnav-btn" data-nav="/ranks" type="button">
+          <svg class="go-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9H4.5a2.5 2.5 0 0 1 0-5H6"/><path d="M18 9h1.5a2.5 2.5 0 0 0 0-5H18"/><path d="M4 22h16"/><path d="M10 14.66V17c0 .55-.47.98-.97 1.21C7.85 18.75 7 20.24 7 22"/><path d="M14 14.66V17c0 .55.47.98.97 1.21C16.15 18.75 17 20.24 17 22"/><path d="M18 2H6v7a6 6 0 0 0 12 0V2Z"/></svg>
+          <span>Ranks</span>
+        </button>
+        <button class="topnav-btn" data-nav="/live" type="button">
+          <svg class="go-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2"/></svg>
+          <span>Live</span>
+        </button>
+        <button class="topnav-btn" data-nav="/battles" type="button">
+          <svg class="go-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="14.5 17.5 3 6 3 3 6 3 17.5 14.5"/><line x1="13" x2="19" y1="19" y2="13"/><line x1="16" x2="20" y1="16" y2="20"/><line x1="19" x2="21" y1="21" y2="19"/><polyline points="14.5 6.5 18 3 21 3 21 6 17.5 9.5"/></svg>
+          <span>Battles</span>
+        </button>
+        <button class="topnav-btn" data-nav="/paste-slip" type="button">
+          <svg class="go-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 9a3 3 0 0 1 0 6v2a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-2a3 3 0 0 1 0-6V7a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2Z"/><path d="M13 5v2"/><path d="M13 17v2"/><path d="M13 11v2"/></svg>
+          <span>Paste Slip</span>
+        </button>
+        <button class="topnav-btn" data-nav="/account" type="button" id="topnav-account-btn">
+          <svg class="go-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="5"/><path d="M20 21a8 8 0 0 0-16 0"/></svg>
+          <span id="topnav-account-label">Account</span>
+        </button>
+      </nav>
 
-      <button class="btn btn-gold" data-nav="/compose" type="button" style="margin-top:6px;">+ Compose Slip</button>
-      <button class="btn btn-outline btn-sm" id="side-notif-btn" type="button" style="width:100%;">Notifications <span id="side-notif-count"></span></button>
-      <button class="btn btn-outline btn-sm hidden" id="side-install-btn" type="button" style="width:100%;">Install App</button>
-
-      <div class="sub" style="margin-top:auto;padding-top:10px;border-top:1px solid #1e1e1e;">
-        One Account sync across Android, Web &amp; iOS.<br />
-        <span class="gold">goldenoddz.com</span>
+      <div class="topnav-actions">
+        <div class="live-sync-pill" id="desktop-live-pill" title="Real-time Firestore sync active">
+          <span class="live-dot-pulse"></span>
+          <span class="live-sync-text" id="desktop-live-text">LIVE · Connecting</span>
+        </div>
+        <button class="btn btn-gold btn-sm" data-nav="/compose" type="button">
+          <svg class="go-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14"/><path d="M5 12h14"/></svg>
+          <span>Compose</span>
+        </button>
+        <button class="icon-btn" id="desktop-notif-btn" type="button" aria-label="Notifications">
+          <svg class="go-icon" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>
+          <span class="notif-dot hidden" id="desktop-notif-dot">0</span>
+        </button>
       </div>
-    </aside>
+    </div>
+  </header>
 
-    <!-- Mobile Sticky Header (< 900px) -->
+  <div class="layout-shell">
+    <!-- Mobile & Tablet Sticky Header (< 1024px) -->
     <header class="mobile-header">
       <div class="brand-lockup" data-nav="/" role="button" tabindex="0">
-        <img class="brand-icon" src="/icons/icon-192.png" alt="GOLDENODDS crown" width="38" height="38" />
+        <img class="brand-icon" src="/icons/icon-192.png" alt="GOLDENODDS logo" width="38" height="38" />
         <div>
           <div class="brand-name">GOLDENODDS</div>
           <div class="brand-tagline">Read the Game. Beat the Odds.</div>
@@ -97,24 +145,34 @@
       </div>
       <div class="header-actions">
         <button class="icon-btn" id="mobile-notif-btn" type="button" aria-label="Notifications">
-          <span aria-hidden="true">&#128276;</span>
+          <svg class="go-icon" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>
           <span class="notif-dot hidden" id="mobile-notif-dot">0</span>
         </button>
-        <button class="avatar-btn" id="mobile-avatar-btn" type="button" aria-label="Account">GO</button>
+        <button class="avatar-btn" id="mobile-avatar-btn" type="button" aria-label="Account">
+          <svg class="go-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#FFC107" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="5"/><path d="M20 21a8 8 0 0 0-16 0"/></svg>
+        </button>
       </div>
     </header>
 
-    <!-- Center Content Column -->
-    <main>
-      <div id="offline-banner" class="offline-banner hidden" style="margin:10px 14px 0;">You are offline — showing cached GOLDENODDS data</div>
-      <div id="install-banner" class="install-banner hidden" style="margin:10px 14px 0;">
+    <!-- Main Left Column -->
+    <main class="main-col">
+      <div class="live-sync-bar" id="mobile-live-bar">
+        <div class="live-sync-pill">
+          <span class="live-dot-pulse"></span>
+          <span id="mobile-live-text">LIVE · Connecting</span>
+        </div>
+        <span class="sub" style="margin:0;font-size:11px;font-weight:600;" id="version-tag">v22</span>
+      </div>
+
+      <div id="offline-banner" class="offline-banner hidden">You are offline — showing cached GOLDENODDS data</div>
+      <div id="install-banner" class="install-banner hidden">
         <div style="min-width:0;flex:1;">
-          <div id="install-title" style="font-size:13px;font-weight:900;color:#F5C542;">Install GOLDENODDS</div>
+          <div id="install-title" style="font-size:13px;font-weight:800;color:#FFC107;">Install GOLDENODDS</div>
           <div id="install-sub" class="sub" style="margin-top:2px;">Add to your Home Screen for instant app-like access and offline support.</div>
         </div>
         <div class="row" style="flex-shrink:0;">
           <button class="btn btn-gold btn-sm" id="install-action-btn" type="button">Install</button>
-          <button class="btn btn-outline btn-sm" id="install-dismiss-btn" type="button" aria-label="Dismiss install prompt">X</button>
+          <button class="btn btn-outline btn-sm" id="install-dismiss-btn" type="button" aria-label="Dismiss install prompt">Close</button>
         </div>
       </div>
 
@@ -122,13 +180,28 @@
         <span class="auth-spinner" id="pull-refresh-spinner"></span>
         <span id="pull-refresh-label">Pull to refresh</span>
       </div>
-      <div id="main-content" class="main-content"></div>
 
-      <footer class="footer-legal" style="margin:0 14px 16px;">
+      <div id="main-content" class="main-content">
+        <!-- Initial shimmer skeleton loader prevents blank screen before JS boots -->
+        <div class="card card-tip-admin">
+          <div class="skeleton skeleton-line" style="width:40%;height:14px;"></div>
+          <div class="skeleton skeleton-line" style="width:76%;height:20px;margin-top:10px;"></div>
+          <div class="skeleton skeleton-line" style="width:92%;height:14px;margin-top:8px;"></div>
+          <div class="skeleton skeleton-line" style="width:65%;height:14px;margin-top:6px;"></div>
+        </div>
+        <div class="card card-tip-ai">
+          <div class="skeleton skeleton-line" style="width:36%;height:14px;"></div>
+          <div class="skeleton skeleton-line" style="width:72%;height:20px;margin-top:10px;"></div>
+          <div class="skeleton skeleton-line" style="width:88%;height:14px;margin-top:8px;"></div>
+        </div>
+      </div>
+
+      <footer class="footer-legal">
         <div><strong>GOLDENODDS</strong> &middot; Read the Game. Beat the Odds. &middot; <strong>18+ Only</strong></div>
         <div>Play responsibly. Gaming Board of Tanzania (GBT) helpline: <strong>0800 110 051</strong>. Odds for analysis only, check bookmaker before betting.</div>
         <div style="margin-top:6px;">
-          <a href="/live" data-nav="/live">Live Stats</a>
+          <a href="/history" data-nav="/history">Tips History</a>
+          <a href="/live" data-nav="/live">Live Scores</a>
           <a href="/paste-slip" data-nav="/paste-slip">Paste Slip</a>
           <a href="/converter" data-nav="/converter">Converter</a>
           <a href="/community" data-nav="/community">Won Slips</a>
@@ -139,24 +212,40 @@
       </footer>
     </main>
 
-    <!-- Desktop Right Panel (>= 900px) -->
-    <aside class="panel-right" aria-label="My Acca and live highlights">
+    <!-- Desktop Sticky Right Sidebar (>= 1024px) -->
+    <aside class="panel-right" aria-label="Online Now, Slip of the Day, and Leaderboard sidebar">
+      <div id="right-online"></div>
+      <div id="right-sotd"></div>
+      <div id="right-leaderboard"></div>
       <div id="right-acca"></div>
       <div id="right-live"></div>
-      <div id="right-trending"></div>
     </aside>
   </div>
 
-  <!-- Mobile Floating My Acca Pill -->
+  <!-- Mobile & Tablet Floating My Acca Pill -->
   <button id="floating-acca" class="floating-acca hidden" type="button" aria-label="Open My Acca"></button>
 
-  <!-- Mobile Floating Bottom Navigation -->
+  <!-- Mobile & Tablet Floating Bottom Navigation (HIDDEN on desktop >= 1024px) -->
   <nav class="bottom-nav" aria-label="Bottom navigation">
-    <button class="nav-btn" data-nav="/" type="button"><span class="ico">&#8962;</span><span>Home</span></button>
-    <button class="nav-btn" data-nav="/community" type="button"><span class="ico">&#127942;</span><span>Community</span></button>
-    <button class="nav-compose-fab" data-nav="/compose" type="button" aria-label="Compose slip">+</button>
-    <button class="nav-btn" data-nav="/ranks" type="button"><span class="ico">&#9733;</span><span>Ranks</span></button>
-    <button class="nav-btn" data-nav="/account" type="button"><span class="ico">&#128100;</span><span>Account</span></button>
+    <button class="nav-btn" data-nav="/" type="button">
+      <span class="ico"><svg class="go-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V20a1 1 0 0 0 1 1h4v-6h4v6h4a1 1 0 0 0 1-1V9.5"/></svg></span>
+      <span>Home</span>
+    </button>
+    <button class="nav-btn" data-nav="/community" type="button">
+      <span class="ico"><svg class="go-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg></span>
+      <span>Community</span>
+    </button>
+    <button class="nav-compose-fab" data-nav="/compose" type="button" aria-label="Create slip">
+      <svg class="go-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000000" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14"/><path d="M5 12h14"/></svg>
+    </button>
+    <button class="nav-btn" data-nav="/ranks" type="button">
+      <span class="ico"><svg class="go-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9H4.5a2.5 2.5 0 0 1 0-5H6"/><path d="M18 9h1.5a2.5 2.5 0 0 0 0-5H18"/><path d="M4 22h16"/><path d="M10 14.66V17c0 .55-.47.98-.97 1.21C7.85 18.75 7 20.24 7 22"/><path d="M14 14.66V17c0 .55.47.98.97 1.21C16.15 18.75 17 20.24 17 22"/><path d="M18 2H6v7a6 6 0 0 0 12 0V2Z"/></svg></span>
+      <span>Ranks</span>
+    </button>
+    <button class="nav-btn" data-nav="/account" type="button">
+      <span class="ico"><svg class="go-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="5"/><path d="M20 21a8 8 0 0 0-16 0"/></svg></span>
+      <span>Account</span>
+    </button>
   </nav>
 
   <!-- Modal / Bottom Sheet Drawer -->
@@ -167,6 +256,6 @@
   <!-- Toast -->
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
-  <script type="module" src="/app.js"></script>
+  <script type="module" src="/app.js?v=goldenodds-web-v22"></script>
 </body>
 </html>

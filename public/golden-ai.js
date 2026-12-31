@@ -2,7 +2,7 @@
 // Uses real live ESPN fixture data — zero hardcoded demo matches.
 
 export const GOLDEN_AI_UID = "golden-ai-bot";
-export const GOLDEN_AI_NAME = "Golden AI 🤖";
+export const GOLDEN_AI_NAME = "Golden AI";
 export const GOLDEN_AI_AVATAR = "/icons/golden-ai-avatar.svg";
 export const MAX_WON_SLIP_IMAGE_BYTES = 480 * 1024;
 export const MAX_WON_SLIP_IMAGE_CHARS = 680000;
@@ -147,7 +147,7 @@ export function pickDailyGoldenAiSlip(liveMatches, dateKey = currentAiSlipDateKe
   return {
     type: "ai",
     date: dateKey,
-    title: "GOLDEN AI SLIP OF THE DAY 🤖",
+    title: "GOLDEN AI TIP OF THE DAY",
     legs: selected.map((l) => ({
       match: l.match,
       pick: l.pick,
@@ -207,11 +207,79 @@ function evaluateAiLegResult(leg, homeScore, awayScore) {
 }
 
 /**
- * Evaluates a Golden AI slip against live/finished scores.
+ * Returns true when a daily slip is older than 24h (or from a prior EAT calendar date).
+ */
+export function isSlipOlderThan24h(slip, nowMs = Date.now()) {
+  if (!slip) return false;
+  const dateStr = String(slip.date || String(slip.id || "").replace(/_admin$/, "")).slice(0, 10);
+  const todayKey = currentAiSlipDateKey(nowMs);
+  if (dateStr && /^\d{4}-\d{2}-\d{2}$/.test(dateStr) && dateStr < todayKey) {
+    return true;
+  }
+  const created = slip.createdAt?.toMillis?.()
+    || (typeof slip.createdAt === "number" ? slip.createdAt : Date.parse(slip.createdAt || ""))
+    || 0;
+  return created > 0 && (nowMs - created) >= 86400000;
+}
+
+/**
+ * Fetches real finished/live ESPN match scores for a specific YYYY-MM-DD date.
+ */
+export async function fetchEspnScoresForDate(dateKey) {
+  const clean = String(dateKey || "").replace(/-/g, "").slice(0, 8);
+  if (!/^\d{8}$/.test(clean)) return [];
+  const leagues = ["eng.1", "esp.1", "ita.1", "ger.1", "fra.1", "uefa.champions", "tan.1"];
+  const results = [];
+  await Promise.allSettled(
+    leagues.map(async (slug) => {
+      const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+      const timer = ctrl ? setTimeout(() => ctrl.abort(), 5000) : null;
+      try {
+        const res = await fetch(
+          `https://site.api.espn.com/apis/site/v2/sports/soccer/${slug}/scoreboard?dates=${clean}`,
+          ctrl ? { signal: ctrl.signal } : undefined
+        );
+        if (!res.ok) return;
+        const json = await res.json();
+        const events = Array.isArray(json?.events) ? json.events : [];
+        for (const ev of events) {
+          const comp = ev?.competitions?.[0];
+          const competitors = Array.isArray(comp?.competitors) ? comp.competitors : [];
+          const home = competitors.find((c) => c.homeAway === "home") || competitors[0];
+          const away = competitors.find((c) => c.homeAway === "away") || competitors[1];
+          const stName = String(ev?.status?.type?.name || comp?.status?.type?.name || "").toUpperCase();
+          const completed = Boolean(ev?.status?.type?.completed || stName.includes("FINAL") || stName.includes("FULL_TIME"));
+          if (!home || !away) continue;
+          const hs = Number(home.score);
+          const as = Number(away.score);
+          if (!completed || !Number.isFinite(hs) || !Number.isFinite(as)) continue;
+          results.push({
+            fixtureId: String(ev.id || ""),
+            id: String(ev.id || ""),
+            homeName: home.team?.displayName || home.team?.name || "",
+            awayName: away.team?.displayName || away.team?.name || "",
+            homeScore: hs,
+            awayScore: as,
+            status: "FT"
+          });
+        }
+      } catch {} finally {
+        if (timer) clearTimeout(timer);
+      }
+    })
+  );
+  return results;
+}
+
+/**
+ * Evaluates a daily slip (Golden AI or Admin) against live/finished scores.
  * Supports both `legs` and `matches` arrays and matches by fixtureId or team names.
+ * When `forceExpireAfter24h` is true, ensures no slip stays PENDING beyond 24h.
  * Returns { changed, slip, pointsDelta, becameSettled }.
  */
-export function settleGoldenAiSlip(aiSlip, liveMatches) {
+export function settleGoldenAiSlip(aiSlip, liveMatches, options = {}) {
+  const forceExpireAfter24h = Boolean(options?.forceExpireAfter24h);
+  const nowMs = Number(options?.nowMs) || Date.now();
   const sourceLegs = Array.isArray(aiSlip?.matches) && aiSlip.matches.length > 0
     ? aiSlip.matches
     : (Array.isArray(aiSlip?.legs) ? aiSlip.legs : []);
@@ -230,6 +298,7 @@ export function settleGoldenAiSlip(aiSlip, liveMatches) {
   let changed = false;
   let allSettled = true;
   let anyLost = false;
+  let anyWon = false;
 
   const nextLegs = sourceLegs.map((leg) => {
     const legHome = leg?.home || String(leg?.match || "").split(/\s+vs\s+/i)[0] || "";
@@ -240,7 +309,12 @@ export function settleGoldenAiSlip(aiSlip, liveMatches) {
     if (!live || (st !== "FT" && st !== "FINISHED")) {
       if (leg.result === "won" || leg.result === "lost") {
         if (leg.result === "lost") anyLost = true;
+        if (leg.result === "won") anyWon = true;
         return leg;
+      }
+      if (forceExpireAfter24h) {
+        changed = true;
+        return { ...leg, result: "void" };
       }
       allSettled = false;
       return leg;
@@ -250,13 +324,19 @@ export function settleGoldenAiSlip(aiSlip, liveMatches) {
     if (res === "pending") {
       if (leg.result === "won" || leg.result === "lost") {
         if (leg.result === "lost") anyLost = true;
+        if (leg.result === "won") anyWon = true;
         return leg;
+      }
+      if (forceExpireAfter24h) {
+        changed = true;
+        return { ...leg, result: "void", finalScore: nextScore };
       }
       allSettled = false;
       return leg;
     }
     if (leg.result !== res || leg.finalScore !== nextScore) changed = true;
     if (res === "lost") anyLost = true;
+    if (res === "won") anyWon = true;
     return { ...leg, result: res, finalScore: nextScore };
   });
 
@@ -265,12 +345,14 @@ export function settleGoldenAiSlip(aiSlip, liveMatches) {
   let pointsDelta = 0;
   let becameSettled = false;
 
-  if (allSettled && currentStatus === "pending") {
-    nextStatus = anyLost ? "lost" : "won";
-    const oddsBonus = nextStatus === "won" ? Math.max(1, Math.round((Number(aiSlip.totalOdds) || 1) * 3)) : 0;
-    pointsDelta = nextStatus === "won" ? 10 + oddsBonus : -2;
-    becameSettled = true;
-    changed = true;
+  if (allSettled && !forceExpireAfter24h && currentStatus === "pending") {
+    // Only auto-settle when every leg has a confirmed real final score; never auto-mark unverified slips as LOST.
+    nextStatus = anyLost ? "lost" : (anyWon ? "won" : "pending");
+    if (nextStatus !== "pending") {
+      pointsDelta = nextStatus === "won" ? 10 : -2;
+      becameSettled = true;
+      changed = true;
+    }
   }
 
   return {
@@ -283,28 +365,153 @@ export function settleGoldenAiSlip(aiSlip, liveMatches) {
       matches: nextLegs,
       status: nextStatus,
       pointsAwarded: becameSettled ? pointsDelta : (Number(aiSlip.pointsAwarded) || 0),
-      settledAt: becameSettled ? new Date().toISOString() : (aiSlip.settledAt || "")
+      settledAt: becameSettled ? new Date(nowMs).toISOString() : (aiSlip.settledAt || "")
     }
   };
 }
 
 /**
- * Computes W / L / Pending record stats for any archive list of daily slips.
+ * Returns true when current EAT clock hour is >= 06:00 (for Admin settlement reminders).
+ */
+export function isPastSixAmEat(nowMs = Date.now()) {
+  const parts = new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Africa/Dar_es_Salaam",
+    hour: "2-digit",
+    hour12: false
+  }).formatToParts(new Date(nowMs));
+  const hourStr = parts.find((p) => p.type === "hour")?.value || "0";
+  return Number(hourStr) >= 6;
+}
+
+/**
+ * Returns a clean YYYY-MM-DD date key from a slip doc or its createdAt timestamp.
+ */
+export function extractSlipDateKey(slip) {
+  if (!slip) return "";
+  const rawDate = String(slip.date || "").slice(0, 10);
+  if (/^\d{4}-\d{2}-\d{2}$/.test(rawDate)) return rawDate;
+  const idClean = String(slip.id || "").replace(/_(admin|ai)$/i, "").slice(0, 10);
+  if (/^\d{4}-\d{2}-\d{2}$/.test(idClean)) return idClean;
+  const ms = slip.createdAt?.toMillis?.()
+    || (typeof slip.createdAt === "number" ? slip.createdAt : Date.parse(slip.createdAt || ""))
+    || (typeof slip.createdAt?.seconds === "number" ? slip.createdAt.seconds * 1000 : 0);
+  if (ms > 0) return currentAiSlipDateKey(ms);
+  return currentAiSlipDateKey();
+}
+
+/**
+ * Merges Firestore dailySlips, aiSlips, adminSlips, and public slips (isSlipOfDay/isAi)
+ * into a unified, deduplicated Tips History array sorted newest date first.
+ */
+export function mergeAllTipsHistory({ dailySlipsList = [], aiHistorySlips = [], adminSlipsList = [], publicSlips = [] } = {}) {
+  const byKey = new Map();
+
+  const statusRank = (s) => {
+    const st = String(s || "pending").toLowerCase();
+    if (st === "won" || st === "lost" || st === "void") return 2;
+    return 1;
+  };
+
+  const upsert = (raw, forcedKind) => {
+    if (!raw) return;
+    const legs = Array.isArray(raw.legs) && raw.legs.length > 0
+      ? raw.legs
+      : (Array.isArray(raw.matches) ? raw.matches : []);
+    if (legs.length === 0) return;
+
+    const kind = forcedKind
+      || (raw.type === "admin" || String(raw.id || "").endsWith("_admin") || (raw.isSlipOfDay && !raw.isAi) ? "admin" : "ai");
+    const dateKey = extractSlipDateKey(raw);
+    if (!dateKey) return;
+    const mergeKey = `${kind}_${dateKey}`;
+    const docId = String(raw.id || (kind === "admin" ? `${dateKey}_admin` : dateKey));
+    const normStatus = String(raw.status || "pending").toLowerCase();
+    const safeStatus = ["won", "lost", "void", "pending"].includes(normStatus) ? normStatus : "pending";
+    const totalOdds = Number(raw.totalOdds) || legs.reduce((a, l) => a * (Number(l.odd || l.odds) || 1), 1);
+
+    const normalized = {
+      ...raw,
+      id: docId,
+      _kind: kind,
+      _date: dateKey,
+      type: kind,
+      date: dateKey,
+      legs,
+      matches: legs,
+      totalOdds: Number(totalOdds.toFixed(2)),
+      status: safeStatus,
+      slipId: raw.slipId || (raw.collection === "slips" ? raw.id : "")
+    };
+
+    const prev = byKey.get(mergeKey);
+    if (!prev) {
+      byKey.set(mergeKey, normalized);
+      return;
+    }
+    // Prefer settled doc over pending, and keep firestore slipId / bookingCode / settledAt if present
+    const prevRank = statusRank(prev.status);
+    const nextRank = statusRank(normalized.status);
+    const winner = nextRank >= prevRank ? { ...prev, ...normalized } : { ...normalized, ...prev };
+    if (!winner.slipId) winner.slipId = prev.slipId || normalized.slipId || "";
+    if (!winner.bookingCode) winner.bookingCode = prev.bookingCode || normalized.bookingCode || "";
+    if (!winner.tipsterName) winner.tipsterName = prev.tipsterName || normalized.tipsterName || (kind === "ai" ? GOLDEN_AI_NAME : "Admin");
+    if (!winner.title) winner.title = prev.title || normalized.title || (kind === "ai" ? "GOLDEN AI TIP OF THE DAY" : "Admin Tip of the Day");
+    if (nextRank === prevRank && prev.settledAt && !normalized.settledAt) winner.settledAt = prev.settledAt;
+    if (winner.legs.length < prev.legs.length) winner.legs = prev.legs;
+    byKey.set(mergeKey, winner);
+  };
+
+  // Seed order: public slips first, then daily/ai/admin collections (more specific wins on tie)
+  for (const s of Array.isArray(publicSlips) ? publicSlips : []) {
+    if (s && (s.isSlipOfDay === true || s.isAi === true)) {
+      upsert({ ...s, collection: "slips", slipId: s.id }, s.isAi ? "ai" : "admin");
+    }
+  }
+  for (const s of Array.isArray(dailySlipsList) ? dailySlipsList : []) {
+    upsert(s);
+  }
+  for (const s of Array.isArray(aiHistorySlips) ? aiHistorySlips : []) {
+    upsert(s, "ai");
+  }
+  for (const s of Array.isArray(adminSlipsList) ? adminSlipsList : []) {
+    upsert(s, "admin");
+  }
+
+  return Array.from(byKey.values()).sort(
+    (a, b) => String(b._date || "").localeCompare(String(a._date || "")) || (a._kind === "admin" ? -1 : 1)
+  );
+}
+
+/**
+ * Computes live W / L / P / VOID record, Win Rate %, Total Points & Last 5 form.
  */
 export function computeDailySlipRecord(slipsList) {
-  const list = Array.isArray(slipsList) ? slipsList : [];
+  const list = [...(Array.isArray(slipsList) ? slipsList : [])]
+    .sort((a, b) => String(b._date || b.date || "").localeCompare(String(a._date || a.date || "")));
   let won = 0;
   let lost = 0;
   let pending = 0;
+  let voidCount = 0;
+  const last5 = [];
   for (const s of list) {
     const st = String(s?.status || "pending").toLowerCase();
-    if (st === "won") won += 1;
-    else if (st === "lost") lost += 1;
-    else pending += 1;
+    if (st === "won") {
+      won += 1;
+      if (last5.length < 5) last5.push("W");
+    } else if (st === "lost") {
+      lost += 1;
+      if (last5.length < 5) last5.push("L");
+    } else if (st === "void") {
+      voidCount += 1;
+      if (last5.length < 5) last5.push("V");
+    } else {
+      pending += 1;
+    }
   }
   const settled = won + lost;
   const winRate = settled > 0 ? Math.round((won / settled) * 100) : 0;
-  return { total: list.length, won, lost, pending, settled, winRate };
+  const points = Math.max(0, won * 10 - lost * 2);
+  return { total: list.length, won, lost, pending, voidCount, settled, winRate, points, last5 };
 }
 
 /**
