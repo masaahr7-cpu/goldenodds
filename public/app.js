@@ -1283,7 +1283,7 @@ const state = {
   publicSlips: [],
   publicSlipsLoading: true,
   lastSyncAt: 0,
-  appVersion: "goldenodds-web-v23",
+  appVersion: "goldenodds-web-v24",
   archiveExpanded: false,
   historyTab: "all",
   historyStatusFilter: "all",
@@ -5621,7 +5621,7 @@ function registerServiceWorker() {
     swReloading = true;
     window.location.reload();
   });
-  navigator.serviceWorker.register("/sw.js?v=goldenodds-web-v23").then((reg) => {
+  navigator.serviceWorker.register("/sw.js?v=goldenodds-web-v24").then((reg) => {
     if (reg.waiting && navigator.serviceWorker.controller) {
       showUpdateBanner(reg);
     }

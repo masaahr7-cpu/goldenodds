@@ -1199,7 +1199,7 @@ function renderAdminSettleBanner(pendingPast, actions) {
   return banner;
 }
 
-function renderHistorySlipItem(item, state, actions, defaultCollapsed = true) {
+function renderHistorySlipItem(item, state, actions, defaultCollapsed = true, animIndex = 0) {
   const expandKey = `${item._kind}_${item._date}_${item.id}`;
   const expandedSet = new Set(Array.isArray(state.expandedHistoryIds) ? state.expandedHistoryIds : []);
   const isExpanded = defaultCollapsed ? expandedSet.has(expandKey) : true;
@@ -1207,8 +1207,12 @@ function renderHistorySlipItem(item, state, actions, defaultCollapsed = true) {
   const isAdmin = isAdminUser(state);
   const legList = Array.isArray(item.legs) && item.legs.length > 0 ? item.legs : (Array.isArray(item.matches) ? item.matches : []);
   const stUpper = String(item.status || "pending").toUpperCase();
+  const delayMs = Math.min(Math.max(0, Number(animIndex) || 0), 8) * 55;
 
-  const card = el("div", { class: "history-slip-card" + (isAi ? " is-ai" : " is-admin") });
+  const card = el("div", {
+    class: "history-slip-card" + (isAi ? " is-ai" : " is-admin"),
+    style: { animationDelay: `${delayMs}ms` }
+  });
 
   const headerBtn = el("button", {
     type: "button",
@@ -1310,7 +1314,7 @@ function renderRecentHistoryPreview(allHistory, adminHistory, aiHistory, state, 
   }
 
   const listWrap = el("div", { style: { display: "flex", flexDirection: "column", gap: "8px", marginTop: "10px" } });
-  shown.forEach((item) => listWrap.appendChild(renderHistorySlipItem(item, state, actions, true)));
+  shown.forEach((item, idx) => listWrap.appendChild(renderHistorySlipItem(item, state, actions, true, idx)));
   section.appendChild(listWrap);
 
   section.appendChild(
@@ -1464,6 +1468,7 @@ export function renderTipsHistory(container, state, actions) {
     grouped.get(dk).push(s);
   }
   const sortedDates = Array.from(grouped.keys()).sort((a, b) => String(b).localeCompare(String(a)));
+  let animIdx = 0;
   sortedDates.forEach((dk) => {
     const items = grouped.get(dk) || [];
     const groupEl = el("section", { class: "history-date-group" }, [
@@ -1472,7 +1477,7 @@ export function renderTipsHistory(container, state, actions) {
         el("span", { class: "badge badge-muted", text: `${items.length} tip${items.length === 1 ? "" : "s"}` })
       ])
     ]);
-    items.forEach((item) => groupEl.appendChild(renderHistorySlipItem(item, state, actions, true)));
+    items.forEach((item) => groupEl.appendChild(renderHistorySlipItem(item, state, actions, true, animIdx++)));
     container.appendChild(groupEl);
   });
 }
@@ -1555,7 +1560,7 @@ export function renderRightSlipOfDayCard(state, actions) {
   ]);
   if (adminDaily) {
     card.appendChild(
-      el("div", { class: "sub-item", style: { marginTop: "6px" } }, [
+      el("div", { class: "sub-item sidebar-tip-item", style: { marginTop: "6px" } }, [
         el("div", { class: "row", style: { justifyContent: "space-between" } }, [
           el("span", { class: "badge-admin-gold", text: "ADMIN PICK" }),
           el("strong", { class: "gold", text: `${fmtOdds(adminDaily.totalOdds)}x` })
@@ -1568,7 +1573,7 @@ export function renderRightSlipOfDayCard(state, actions) {
   if (aiSlip) {
     const aiLegs = Array.isArray(aiSlip.legs) && aiSlip.legs.length > 0 ? aiSlip.legs : (Array.isArray(aiSlip.matches) ? aiSlip.matches : []);
     card.appendChild(
-      el("div", { class: "sub-item", style: { marginTop: "6px" } }, [
+      el("div", { class: "sub-item sidebar-tip-item", style: { marginTop: "6px" } }, [
         el("div", { class: "row", style: { justifyContent: "space-between" } }, [
           el("span", { class: "badge-ai-blue" }, [icon("sparkles", 11, "#FFFFFF"), "GOLDEN AI"]),
           el("strong", { class: "gold", text: `${fmtOdds(aiSlip.totalOdds)}x` })
