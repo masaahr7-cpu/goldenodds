@@ -24,6 +24,10 @@ export function currentAiSlipDateKey(nowMs = Date.now()) {
   return `${map.year}-${map.month}-${map.day}`;
 }
 
+export function yesterdayAiSlipDateKey(nowMs = Date.now()) {
+  return currentAiSlipDateKey(nowMs - 86400000);
+}
+
 function stableHash(str) {
   let h = 2166136261;
   const s = String(str || "");
@@ -167,41 +171,73 @@ export function pickDailyGoldenAiSlip(liveMatches, dateKey = currentAiSlipDateKe
   };
 }
 
+function normTeamName(name) {
+  return String(name || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+}
+
 function evaluateAiLegResult(leg, homeScore, awayScore) {
   const h = Number(homeScore);
   const a = Number(awayScore);
   if (!Number.isFinite(h) || !Number.isFinite(a)) return "pending";
   const total = h + a;
-  const pick = String(leg?.pick || "").toLowerCase();
+  const pick = String(leg?.pick || leg?.selection || "").toLowerCase().trim();
+  const homeNorm = normTeamName(leg?.home || String(leg?.match || "").split(/\s+vs\s+/i)[0]);
+  const awayNorm = normTeamName(leg?.away || String(leg?.match || "").split(/\s+vs\s+/i)[1]);
+  const pickNorm = normTeamName(pick);
+
   if (pick.includes("over 1.5")) return total >= 2 ? "won" : "lost";
+  if (pick.includes("under 1.5")) return total <= 1 ? "won" : "lost";
+  if (pick.includes("over 2.5")) return total >= 3 ? "won" : "lost";
+  if (pick.includes("under 2.5")) return total <= 2 ? "won" : "lost";
   if (pick.includes("under 3.5")) return total <= 3 ? "won" : "lost";
+  if (pick.includes("btts") || pick.includes("both teams")) {
+    if (pick.includes("no")) return (h === 0 || a === 0) ? "won" : "lost";
+    return (h >= 1 && a >= 1) ? "won" : "lost";
+  }
   if (pick.includes("1x") || pick.includes("home or draw")) return h >= a ? "won" : "lost";
   if (pick.includes("x2") || pick.includes("draw or away")) return a >= h ? "won" : "lost";
-  if (pick.includes("home win")) return h > a ? "won" : "lost";
-  if (pick.includes("away win")) return a > h ? "won" : "lost";
-  return total >= 1 ? "won" : "lost";
+  if (pick === "draw" || pick === "x") return h === a ? "won" : "lost";
+  if (pick === "1" || pick.includes("home win")) return h > a ? "won" : "lost";
+  if (pick === "2" || pick.includes("away win")) return a > h ? "won" : "lost";
+  if (pick.includes("to win")) {
+    if (homeNorm && pickNorm.includes(homeNorm)) return h > a ? "won" : "lost";
+    if (awayNorm && pickNorm.includes(awayNorm)) return a > h ? "won" : "lost";
+  }
+  return "pending";
 }
 
 /**
- * Evaluates a Golden AI slip against live/finished ESPN scores.
+ * Evaluates a Golden AI slip against live/finished scores.
+ * Supports both `legs` and `matches` arrays and matches by fixtureId or team names.
  * Returns { changed, slip, pointsDelta, becameSettled }.
  */
 export function settleGoldenAiSlip(aiSlip, liveMatches) {
-  if (!aiSlip || !Array.isArray(aiSlip.matches) || aiSlip.matches.length === 0) {
+  const sourceLegs = Array.isArray(aiSlip?.matches) && aiSlip.matches.length > 0
+    ? aiSlip.matches
+    : (Array.isArray(aiSlip?.legs) ? aiSlip.legs : []);
+  if (!aiSlip || sourceLegs.length === 0) {
     return { changed: false, slip: aiSlip, pointsDelta: 0, becameSettled: false };
   }
   const byFixture = new Map();
+  const byPair = new Map();
   for (const m of Array.isArray(liveMatches) ? liveMatches : []) {
-    if (m?.fixtureId) byFixture.set(m.fixtureId, m);
+    if (m?.fixtureId) byFixture.set(String(m.fixtureId), m);
+    if (m?.id) byFixture.set(String(m.id), m);
+    const pairKey = `${normTeamName(m?.homeName || m?.homeTeam)}__${normTeamName(m?.awayName || m?.awayTeam)}`;
+    if (pairKey !== "__") byPair.set(pairKey, m);
   }
 
   let changed = false;
   let allSettled = true;
   let anyLost = false;
 
-  const nextMatches = aiSlip.matches.map((leg) => {
-    const live = byFixture.get(leg.fixtureId);
-    if (!live || live.status !== "FT") {
+  const nextLegs = sourceLegs.map((leg) => {
+    const legHome = leg?.home || String(leg?.match || "").split(/\s+vs\s+/i)[0] || "";
+    const legAway = leg?.away || String(leg?.match || "").split(/\s+vs\s+/i)[1] || "";
+    const pairKey = `${normTeamName(legHome)}__${normTeamName(legAway)}`;
+    const live = (leg?.fixtureId ? byFixture.get(String(leg.fixtureId)) : null) || (pairKey !== "__" ? byPair.get(pairKey) : null);
+    const st = String(live?.status || "").toUpperCase();
+    if (!live || (st !== "FT" && st !== "FINISHED")) {
       if (leg.result === "won" || leg.result === "lost") {
         if (leg.result === "lost") anyLost = true;
         return leg;
@@ -209,19 +245,27 @@ export function settleGoldenAiSlip(aiSlip, liveMatches) {
       allSettled = false;
       return leg;
     }
-    const res = evaluateAiLegResult(leg, live.homeScore, live.awayScore);
+    const res = evaluateAiLegResult({ ...leg, home: legHome, away: legAway }, live.homeScore, live.awayScore);
     const nextScore = `${live.homeScore} - ${live.awayScore}`;
+    if (res === "pending") {
+      if (leg.result === "won" || leg.result === "lost") {
+        if (leg.result === "lost") anyLost = true;
+        return leg;
+      }
+      allSettled = false;
+      return leg;
+    }
     if (leg.result !== res || leg.finalScore !== nextScore) changed = true;
     if (res === "lost") anyLost = true;
-    if (res === "pending") allSettled = false;
     return { ...leg, result: res, finalScore: nextScore };
   });
 
-  let nextStatus = aiSlip.status || "pending";
+  const currentStatus = String(aiSlip.status || "pending").toLowerCase();
+  let nextStatus = currentStatus;
   let pointsDelta = 0;
   let becameSettled = false;
 
-  if (allSettled && aiSlip.status === "pending") {
+  if (allSettled && currentStatus === "pending") {
     nextStatus = anyLost ? "lost" : "won";
     const oddsBonus = nextStatus === "won" ? Math.max(1, Math.round((Number(aiSlip.totalOdds) || 1) * 3)) : 0;
     pointsDelta = nextStatus === "won" ? 10 + oddsBonus : -2;
@@ -235,12 +279,32 @@ export function settleGoldenAiSlip(aiSlip, liveMatches) {
     pointsDelta,
     slip: {
       ...aiSlip,
-      matches: nextMatches,
+      legs: nextLegs,
+      matches: nextLegs,
       status: nextStatus,
       pointsAwarded: becameSettled ? pointsDelta : (Number(aiSlip.pointsAwarded) || 0),
       settledAt: becameSettled ? new Date().toISOString() : (aiSlip.settledAt || "")
     }
   };
+}
+
+/**
+ * Computes W / L / Pending record stats for any archive list of daily slips.
+ */
+export function computeDailySlipRecord(slipsList) {
+  const list = Array.isArray(slipsList) ? slipsList : [];
+  let won = 0;
+  let lost = 0;
+  let pending = 0;
+  for (const s of list) {
+    const st = String(s?.status || "pending").toLowerCase();
+    if (st === "won") won += 1;
+    else if (st === "lost") lost += 1;
+    else pending += 1;
+  }
+  const settled = won + lost;
+  const winRate = settled > 0 ? Math.round((won / settled) * 100) : 0;
+  return { total: list.length, won, lost, pending, settled, winRate };
 }
 
 /**

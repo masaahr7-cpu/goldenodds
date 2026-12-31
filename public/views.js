@@ -8,7 +8,9 @@ import {
   GOLDEN_AI_NAME,
   GOLDEN_AI_UID,
   computeAiProfileStats,
-  currentAiSlipDateKey
+  computeDailySlipRecord,
+  currentAiSlipDateKey,
+  yesterdayAiSlipDateKey
 } from "./golden-ai.js";
 import {
   HOME_LEAGUE_OPTIONS,
@@ -262,18 +264,73 @@ function parseTimeMs(val) {
   return 0;
 }
 
-function isUserOnline(profileOrEntry) {
-  if (!profileOrEntry) return false;
-  if (profileOrEntry.isOnline === false) return false;
-  const ms = parseTimeMs(profileOrEntry.lastSeen || profileOrEntry.lastActive || profileOrEntry.updatedAt || profileOrEntry.lastActiveMs);
-  return ms > 0 && (Date.now() - ms) < ONLINE_WINDOW_MS;
+function formatRelativeSeen(ms) {
+  if (!ms || ms <= 0) return "Joined";
+  const diffSec = Math.max(0, Math.floor((Date.now() - ms) / 1000));
+  if (diffSec < 300) return "Online now";
+  if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m ago`;
+  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}h ago`;
+  const days = Math.floor(diffSec / 86400);
+  if (days === 1) return "Yesterday";
+  if (days < 30) return `${days}d ago`;
+  return new Date(ms).toLocaleDateString();
+}
+
+function getAllJoinedMembers(state) {
+  const byId = new Map();
+  const profiles = Array.isArray(state?.onlineProfiles) ? state.onlineProfiles : [];
+  const lb = Array.isArray(state?.leaderboard) ? state.leaderboard : [];
+
+  for (const p of profiles) {
+    const id = String(p?.uid || p?.id || "").trim();
+    if (!id || id === GOLDEN_AI_UID || !p?.username) continue;
+    byId.set(id, {
+      uid: id,
+      username: String(p.username).trim(),
+      photoURL: p.photoBase64 || p.photoURL || "",
+      points: Math.max(0, Math.round(Number(p.points) || 0)),
+      wins: Math.max(0, Math.round(Number(p.wins) || 0)),
+      slips: Math.max(0, Math.round(Number(p.slips) || 0)),
+      isOnline: p.isOnline !== false,
+      lastSeenMs: parseTimeMs(p.lastSeen) || parseTimeMs(p.lastActive) || parseTimeMs(p.updatedAt) || parseTimeMs(p.createdAt)
+    });
+  }
+
+  for (const e of lb) {
+    const id = String(e?.uid || e?.id || "").trim();
+    if (!id || id === GOLDEN_AI_UID || !e?.username) continue;
+    const prev = byId.get(id);
+    const eMs = parseTimeMs(e.lastActive) || parseTimeMs(e.date);
+    if (!prev) {
+      byId.set(id, {
+        uid: id,
+        username: String(e.username).trim(),
+        photoURL: e.photoBase64 || e.photoURL || "",
+        points: Math.max(0, Math.round(Number(e.points) || 0)),
+        wins: Math.max(0, Math.round(Number(e.wins) || 0)),
+        slips: Math.max(0, Math.round(Number(e.slips) || 0)),
+        isOnline: e.isOnline === true,
+        lastSeenMs: eMs
+      });
+    } else {
+      prev.points = Math.max(prev.points, Math.round(Number(e.points) || 0));
+      prev.wins = Math.max(prev.wins, Math.round(Number(e.wins) || 0));
+      prev.lastSeenMs = Math.max(prev.lastSeenMs || 0, eMs);
+      if (!prev.photoURL) prev.photoURL = e.photoBase64 || e.photoURL || "";
+    }
+  }
+
+  return Array.from(byId.values()).sort((a, b) => {
+    const aOn = a.isOnline && a.lastSeenMs > 0 && (Date.now() - a.lastSeenMs) < ONLINE_WINDOW_MS;
+    const bOn = b.isOnline && b.lastSeenMs > 0 && (Date.now() - b.lastSeenMs) < ONLINE_WINDOW_MS;
+    if (aOn !== bOn) return aOn ? -1 : 1;
+    return (b.lastSeenMs || 0) - (a.lastSeenMs || 0);
+  });
 }
 
 function getOnlineProfiles(state) {
-  const list = Array.isArray(state?.onlineProfiles) ? state.onlineProfiles : [];
-  return list
-    .filter((p) => p && p.username && isUserOnline(p))
-    .sort((a, b) => parseTimeMs(b.lastSeen || b.lastActive) - parseTimeMs(a.lastSeen || a.lastActive));
+  const members = getAllJoinedMembers(state);
+  return members.filter((p) => p.isOnline && p.lastSeenMs > 0 && (Date.now() - p.lastSeenMs) < ONLINE_WINDOW_MS);
 }
 
 function renderAvatarWithPresence(username, photoSrc, sizePx = 36, online = false, extraClass = "") {
@@ -284,42 +341,68 @@ function renderAvatarWithPresence(username, photoSrc, sizePx = 36, online = fals
   return wrap;
 }
 
-export function renderOnlineNowSection(state) {
-  const onlineUsers = getOnlineProfiles(state);
+export function renderOnlineNowSection(state, actions) {
+  const allMembers = getAllJoinedMembers(state);
+  const onlineUsers = allMembers.filter((p) => p.isOnline && p.lastSeenMs > 0 && (Date.now() - p.lastSeenMs) < ONLINE_WINDOW_MS);
   const myUid = state?.user?.uid || "";
   const count = onlineUsers.length;
-  const meIncluded = Boolean(myUid) && onlineUsers.some((p) => p.uid === myUid || p.id === myUid);
+  const totalJoined = allMembers.length;
+  const meIncluded = Boolean(myUid) && onlineUsers.some((p) => p.uid === myUid);
   const othersCount = Math.max(0, meIncluded ? count - 1 : count);
   const tooltip = `${count} people online now including you`;
-  const subExplain = count === 0
-    ? "Sign in with Google or Phone OTP so your friends see you online here."
-    : meIncluded
-      ? `You + ${othersCount} other${othersCount === 1 ? "" : "s"}`
-      : `${count} online right now (sign in to appear)`;
+  const showAll = Boolean(state?.showAllMembers);
+  const subExplain = state?.profilesError
+    ? `Sync issue: ${state.profilesError}`
+    : state?.user?.isLocal
+      ? "Local username login cannot sync online presence — sign in with Google or Phone OTP."
+      : count === 0
+        ? (totalJoined > 0 ? `${totalJoined} member${totalJoined === 1 ? "" : "s"} joined · none active in last 5 min` : "Sign in with Google or Phone OTP so your friends see you online here.")
+        : meIncluded
+          ? `You + ${othersCount} other${othersCount === 1 ? "" : "s"} online · ${totalJoined} total joined`
+          : `${count} online right now · ${totalJoined} total joined`;
 
   const card = el("div", { class: "card", id: "online-now-card", title: tooltip }, [
-    el("div", { class: "row", style: { alignItems: "center", justifyContent: "space-between", marginBottom: "2px" } }, [
-      el("div", { style: { display: "flex", alignItems: "center", gap: "6px" }, title: tooltip }, [
+    el("div", { class: "row", style: { alignItems: "center", justifyContent: "space-between", marginBottom: "2px", gap: "8px" } }, [
+      el("div", { style: { display: "flex", alignItems: "center", gap: "6px", minWidth: 0 }, title: tooltip }, [
         el("span", { class: "online-dot-inline" }),
         el("h3", { class: "card-title", style: { margin: 0, fontSize: "14px" }, text: `Online Now (${count}) 🟢` })
       ]),
-      el("span", { class: count > 0 ? "badge badge-green" : "badge badge-muted", text: count > 0 ? "LIVE" : "QUIET" })
+      el("div", { style: { display: "flex", alignItems: "center", gap: "6px" } }, [
+        totalJoined > 0
+          ? el("button", {
+              type: "button",
+              class: "btn btn-outline btn-sm",
+              style: { fontSize: "11px", padding: "4px 8px" },
+              text: showAll ? `Online (${count})` : `All Joined (${totalJoined})`,
+              onClick: () => actions?.toggleAllMembers && actions.toggleAllMembers()
+            })
+          : null,
+        el("span", { class: count > 0 ? "badge badge-green" : "badge badge-muted", text: count > 0 ? "LIVE" : `${totalJoined} JOINED` })
+      ])
     ]),
-    el("div", { class: "sub", style: { fontSize: "11px", marginBottom: count > 0 ? "6px" : "0" }, text: subExplain })
+    el("div", { class: "sub", style: { fontSize: "11px", marginBottom: (showAll ? totalJoined : count) > 0 ? "6px" : "0", color: state?.profilesError ? "var(--red)" : "" }, text: subExplain })
   ]);
 
-  if (count === 0) {
+  const displayList = showAll ? allMembers : (count > 0 ? onlineUsers : allMembers.slice(0, 8));
+  if (displayList.length === 0) {
     return card;
   }
 
+  if (!showAll && count === 0 && totalJoined > 0) {
+    card.appendChild(el("div", { class: "sub", style: { fontSize: "10.5px", fontWeight: "700", marginBottom: "4px", color: "var(--gold)" }, text: "Recently Joined Members:" }));
+  }
+
   const strip = el("div", { class: "online-now-strip" });
-  onlineUsers.slice(0, 20).forEach((p) => {
-    const isMe = Boolean(myUid) && (p.uid === myUid || p.id === myUid);
+  displayList.slice(0, showAll ? 40 : 20).forEach((p) => {
+    const isMe = Boolean(myUid) && p.uid === myUid;
+    const isOn = p.isOnline && p.lastSeenMs > 0 && (Date.now() - p.lastSeenMs) < ONLINE_WINDOW_MS;
     const label = `${p.username}${isMe ? " (You)" : ""}`;
+    const rel = isOn ? "Online" : formatRelativeSeen(p.lastSeenMs);
     strip.appendChild(
-      el("div", { class: "online-user-chip", title: `${label} — Online now` }, [
-        renderAvatarWithPresence(p.username, p.photoBase64 || p.photoURL || "", 40, true),
-        el("span", { class: "online-user-name", text: label })
+      el("div", { class: "online-user-chip", title: `${label} — ${rel} · ${p.points} pts` }, [
+        renderAvatarWithPresence(p.username, p.photoURL, 40, isOn),
+        el("span", { class: "online-user-name", text: label }),
+        el("span", { class: "sub", style: { fontSize: "9.5px", lineHeight: "1.1", color: isOn ? "var(--green)" : "" }, text: rel })
       ])
     );
   });
@@ -503,8 +586,8 @@ export function renderHome(container, state, actions) {
     ])
   );
 
-  // Real-time Online Now strip (PC + Phone see each other instantly)
-  container.appendChild(renderOnlineNowSection(state));
+  // Real-time Online Now & Joined Members directory (PC + Phone see each other instantly)
+  container.appendChild(renderOnlineNowSection(state, actions));
 
   // Quick Entertainment shortcuts (Tipster Battles + Polls)
   container.appendChild(
@@ -537,8 +620,29 @@ export function renderHome(container, state, actions) {
   container.appendChild(renderHomeLiveScoresSection(state, actions));
 
   // Always show BOTH boxes: Top = ADMIN SLIP, Below = GOLDEN AI SLIP (via live onSnapshot dailySlips)
-  const adminDaily = state.dailyAdminSlip || null;
+  const todayKey = currentAiSlipDateKey();
+  const yestKey = yesterdayAiSlipDateKey();
+  const allDaily = Array.isArray(state.dailySlipsList) ? state.dailySlipsList : [];
+  const adminHistory = allDaily
+    .filter((d) => d && d.type === "admin" && Array.isArray(d.legs) && d.legs.length > 0)
+    .sort((a, b) => String(b.date || "").localeCompare(String(a.date || "")));
+  const aiHistoryMap = new Map();
+  for (const d of (Array.isArray(state.aiHistorySlips) ? state.aiHistorySlips : [])) {
+    if (d?.date) aiHistoryMap.set(d.date, d);
+  }
+  for (const d of allDaily.filter((x) => x && x.type === "ai")) {
+    const dKey = d.date || d.id;
+    if (dKey) aiHistoryMap.set(dKey, { ...d, date: dKey });
+  }
+  const aiHistorySorted = Array.from(aiHistoryMap.values())
+    .filter((d) => (Array.isArray(d.legs) && d.legs.length > 0) || (Array.isArray(d.matches) && d.matches.length > 0))
+    .sort((a, b) => String(b.date || "").localeCompare(String(a.date || "")));
+
+  const adminDaily = state.dailyAdminSlip || adminHistory[0] || null;
+  const adminIsPast = Boolean(adminDaily && adminDaily.date && adminDaily.date !== todayKey);
   const sotd = !adminDaily ? (state.publicSlips.find((s) => s.isSlipOfDay) || null) : null;
+  const isAdmin = isAdminUser(state);
+
   container.appendChild(
     el("div", { class: "slip-switch-tabs" }, [
       el("div", { class: "slip-switch-btn active", style: { display: "flex", alignItems: "center", justifyContent: "center" }, text: "ADMIN SLIP OF DAY" }),
@@ -546,18 +650,19 @@ export function renderHome(container, state, actions) {
     ])
   );
 
-  // Admin Slip of the Day (Top — live from dailySlips/{today}_admin)
+  // Admin Slip of the Day (Top — keeps yesterday's/last saved slip visible until today's is published)
   if (adminDaily && Array.isArray(adminDaily.legs) && adminDaily.legs.length > 0) {
     const aStatus = String(adminDaily.status || "pending").toUpperCase();
+    const adminDateLabel = adminDaily.date === yestKey ? "Yesterday's Admin Slip" : (adminIsPast ? `Saved · ${adminDaily.date}` : `ADMIN · ${adminDaily.date || todayKey}`);
     const adminCard = el("div", { class: "card card-gold", id: "admin-slip-of-day-card" }, [
       el("div", { class: "row", style: { alignItems: "center", justifyContent: "space-between", gap: "8px" } }, [
         el("div", { style: { flex: 1, minWidth: 0 } }, [
           el("div", { class: "row-wrap", style: { gap: "6px", alignItems: "center" } }, [
-            el("span", { class: "badge badge-gold", text: `ADMIN · ${adminDaily.date || currentAiSlipDateKey()}` }),
+            el("span", { class: "badge badge-gold", text: adminDateLabel }),
             el("span", { class: badgeClass(aStatus), text: aStatus })
           ]),
-          el("h3", { class: "card-title gold", style: { margin: "5px 0 0" }, text: adminDaily.title || "ADMIN SLIP OF THE DAY" }),
-          el("div", { class: "sub", style: { fontSize: "11px" }, text: `Posted by ${adminDaily.tipsterName || "Admin"}` })
+          el("h3", { class: "card-title gold", style: { margin: "5px 0 0" }, text: adminDaily.title || (adminIsPast ? "YESTERDAY'S ADMIN SLIP" : "ADMIN SLIP OF THE DAY") }),
+          el("div", { class: "sub", style: { fontSize: "11px" }, text: `Posted by ${adminDaily.tipsterName || "Admin"}${adminIsPast ? " · Waiting for today's pick" : ""}` })
         ]),
         el("div", { style: { textAlign: "right" } }, [
           el("div", { class: "gold", style: { fontSize: "19px", fontWeight: "900" }, text: `${fmtOdds(adminDaily.totalOdds)}x` }),
@@ -576,18 +681,48 @@ export function renderHome(container, state, actions) {
         ])
       );
     });
+    const adminBtns = [];
     if (adminDaily.bookingCode) {
-      adminCard.appendChild(
-        el("div", { class: "row-wrap", style: { marginTop: "10px", gap: "8px" } }, [
-          el("span", { class: "badge badge-green", text: `Code: ${adminDaily.bookingCode}` }),
+      adminBtns.push(el("span", { class: "badge badge-green", text: `Code: ${adminDaily.bookingCode}` }));
+      adminBtns.push(
+        el("button", {
+          type: "button",
+          class: "btn btn-outline btn-sm",
+          text: "Copy Code",
+          onClick: () => copyText(adminDaily.bookingCode, "Booking code copied!")
+        })
+      );
+    }
+    if (isAdmin) {
+      adminBtns.push(
+        el("button", {
+          type: "button",
+          class: "btn btn-gold btn-sm",
+          text: adminIsPast ? "+ Publish Today's" : "Edit / Update",
+          onClick: () => actions.go("/compose")
+        })
+      );
+      if (aStatus === "PENDING") {
+        adminBtns.push(
           el("button", {
             type: "button",
             class: "btn btn-outline btn-sm",
-            text: "Copy Code",
-            onClick: () => copyText(adminDaily.bookingCode, "Booking code copied!")
+            text: "Mark WON",
+            onClick: () => actions.setDailySlipStatus && actions.setDailySlipStatus(adminDaily, "won")
           })
-        ])
-      );
+        );
+        adminBtns.push(
+          el("button", {
+            type: "button",
+            class: "btn btn-outline btn-sm",
+            text: "Mark LOST",
+            onClick: () => actions.setDailySlipStatus && actions.setDailySlipStatus(adminDaily, "lost")
+          })
+        );
+      }
+    }
+    if (adminBtns.length > 0) {
+      adminCard.appendChild(el("div", { class: "row-wrap", style: { marginTop: "10px", gap: "6px", alignItems: "center" } }, adminBtns));
     }
     container.appendChild(adminCard);
   } else if (sotd) {
@@ -599,8 +734,8 @@ export function renderHome(container, state, actions) {
           el("h3", { class: "card-title gold", style: { margin: 0 }, text: "ADMIN SLIP OF THE DAY" }),
           el("span", { class: "badge badge-gold", text: "ADMIN" })
         ]),
-        el("p", { class: "sub", style: { marginTop: "6px" }, text: isAdminUser(state) ? "You are Admin — tap + Compose Slip and toggle \"Publish as Admin Slip of Day\"." : "Admin pick coming soon! Check Golden AI Slip below." }),
-        isAdminUser(state)
+        el("p", { class: "sub", style: { marginTop: "6px" }, text: isAdmin ? "You are Admin — tap + Compose Slip and toggle \"Publish as Admin Slip of Day\"." : "Admin pick coming soon! Check Golden AI Slip below." }),
+        isAdmin
           ? el("button", { type: "button", class: "btn btn-gold btn-sm", style: { marginTop: "8px" }, text: "+ Publish Admin Slip", onClick: () => actions.go("/compose") })
           : null
       ])
@@ -609,6 +744,9 @@ export function renderHome(container, state, actions) {
 
   // Golden AI Slip of the Day (Below — always rendered independently)
   container.appendChild(renderGoldenAiSlipCard(state.aiSlip, state, actions));
+
+  // Permanent Record Keeping & Daily Slip Archive (Admin + Golden AI History)
+  container.appendChild(renderDailySlipArchiveCard(adminHistory, aiHistorySorted, state, actions));
 
   // Search & Filter Pills
   container.appendChild(
@@ -2663,9 +2801,124 @@ export function renderAiProfileModal(sheet, state, actions) {
     el("p", {
       class: "sub",
       style: { marginTop: "10px", fontSize: "11px", lineHeight: "1.45" },
-      text: "Scoring: Same system as users — Win = +10 + odds bonus, Loss = -2. Golden AI selects 3–5 safe low-odds picks (1.20–1.60) every day at 06:00 EAT."
+      text: "Scoring: Same system as users — Win = +10 + odds bonus, Loss = -2. Golden AI saves 3–4 safe picks (1.30–1.80) every day at 00:00 EAT and archives every day permanently."
     })
   );
+}
+
+function renderDailySlipArchiveCard(adminHistory, aiHistory, state, actions) {
+  const adminRec = computeDailySlipRecord(adminHistory);
+  const aiRec = computeDailySlipRecord(aiHistory);
+  const filter = state.archiveFilter || "all";
+  const isAdmin = isAdminUser(state);
+  const todayKey = currentAiSlipDateKey();
+  const yestKey = yesterdayAiSlipDateKey();
+
+  const merged = [
+    ...adminHistory.map((d) => ({ ...d, _kind: "admin", _date: d.date || String(d.id || "").replace(/_admin$/, "") })),
+    ...aiHistory.map((d) => ({ ...d, _kind: "ai", _date: d.date || d.id }))
+  ]
+    .filter((d) => filter === "all" || d._kind === filter)
+    .sort((a, b) => String(b._date || "").localeCompare(String(a._date || "")) || (a._kind === "admin" ? -1 : 1));
+
+  const card = el("div", { class: "card", id: "slip-record-archive-card" }, [
+    el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap" } }, [
+      el("div", {}, [
+        el("h3", { class: "card-title gold", style: { margin: 0 }, text: "Daily Slip Record & History" }),
+        el("div", { class: "sub", style: { fontSize: "11px" }, text: "Permanent record of Admin & Golden AI slips" })
+      ]),
+      el("span", { class: "badge badge-muted", text: `${adminRec.total + aiRec.total} Saved` })
+    ]),
+    el("div", { class: "ai-stat-grid", style: { gridTemplateColumns: "1fr 1fr", marginTop: "10px" } }, [
+      el("div", { class: "ai-stat-tile" }, [
+        el("div", { class: "muted", style: { fontSize: "10.5px" }, text: "Admin Slip Record" }),
+        el("strong", { class: "gold", style: { fontSize: "15px" }, text: `${adminRec.won}W · ${adminRec.lost}L · ${adminRec.pending}P` }),
+        el("div", { class: "sub", style: { fontSize: "10.5px" }, text: `${adminRec.winRate}% win rate` })
+      ]),
+      el("div", { class: "ai-stat-tile" }, [
+        el("div", { class: "muted", style: { fontSize: "10.5px" }, text: "Golden AI Record" }),
+        el("strong", { class: "gold", style: { fontSize: "15px" }, text: `${aiRec.won}W · ${aiRec.lost}L · ${aiRec.pending}P` }),
+        el("div", { class: "sub", style: { fontSize: "10.5px" }, text: `${aiRec.winRate}% win rate` })
+      ])
+    ]),
+    el("div", { class: "row-wrap", style: { gap: "6px", marginTop: "10px" } }, [
+      ["all", "All History"],
+      ["admin", `Admin (${adminRec.total})`],
+      ["ai", `Golden AI (${aiRec.total})`]
+    ].map(([key, label]) =>
+      el("button", {
+        type: "button",
+        class: filter === key ? "btn btn-gold btn-sm" : "btn btn-outline btn-sm",
+        text: label,
+        onClick: () => actions.setArchiveFilter && actions.setArchiveFilter(key)
+      })
+    ))
+  ]);
+
+  if (merged.length === 0) {
+    card.appendChild(
+      el("p", {
+        class: "sub",
+        style: { marginTop: "10px" },
+        text: "No saved history records yet. Once an Admin Slip or Golden AI Slip is created, every day stays permanently archived here."
+      })
+    );
+    return card;
+  }
+
+  merged.slice(0, 20).forEach((item) => {
+    const st = String(item.status || "pending").toUpperCase();
+    const legList = Array.isArray(item.legs) && item.legs.length > 0 ? item.legs : (Array.isArray(item.matches) ? item.matches : []);
+    const dayTag = item._date === todayKey ? "Today" : item._date === yestKey ? "Yesterday" : item._date;
+
+    const row = el("div", { class: "sub-item", style: { marginTop: "8px", padding: "10px" } }, [
+      el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "8px" } }, [
+        el("div", { class: "row-wrap", style: { gap: "6px", alignItems: "center" } }, [
+          el("span", { class: item._kind === "admin" ? "badge badge-gold" : "badge badge-muted", text: item._kind === "admin" ? "ADMIN" : "AI 🤖" }),
+          el("strong", { style: { fontSize: "12.5px" }, text: `${dayTag}${item._date !== dayTag ? ` (${item._date})` : ""}` }),
+          el("span", { class: badgeClass(st), text: st })
+        ]),
+        el("strong", { class: "gold", style: { fontSize: "13px" }, text: `${fmtOdds(item.totalOdds)}x` })
+      ])
+    ]);
+
+    if (legList.length > 0) {
+      const summary = el("div", { style: { marginTop: "6px", display: "flex", flexDirection: "column", gap: "3px" } });
+      legList.slice(0, 5).forEach((l) => {
+        const res = String(l.result || "").toUpperCase();
+        const prefix = res === "WON" ? "✅ " : res === "LOST" ? "❌ " : "• ";
+        summary.appendChild(
+          el("div", {
+            class: "sub",
+            style: { fontSize: "11px" },
+            text: `${prefix}${l.match || `${l.home || ""} vs ${l.away || ""}`.trim()} — ${l.pick || l.selection || ""} @ ${fmtOdds(l.odd || l.odds)}${l.finalScore ? ` (${l.finalScore})` : ""}`
+          })
+        );
+      });
+      row.appendChild(summary);
+    }
+
+    if (isAdmin) {
+      row.appendChild(
+        el("div", { class: "row-wrap", style: { gap: "6px", marginTop: "8px" } }, [
+          ["won", "WON"],
+          ["lost", "LOST"],
+          ["pending", "PENDING"]
+        ].map(([val, lbl]) =>
+          el("button", {
+            type: "button",
+            class: st === lbl ? "btn btn-gold btn-sm" : "btn btn-outline btn-sm",
+            style: { fontSize: "10.5px", padding: "3px 8px" },
+            text: lbl,
+            onClick: () => actions.setDailySlipStatus && actions.setDailySlipStatus({ ...item, type: item._kind, date: item._date }, val)
+          })
+        ))
+      );
+    }
+    card.appendChild(row);
+  });
+
+  return card;
 }
 
 export function renderMySlips(container, state, actions) {
@@ -2801,40 +3054,80 @@ export function renderCompose(container, state, actions) {
   }
 
   const isAdmin = isAdminUser(state);
+  const composeLegs = Array.isArray(state.composeDraftLegs) && state.composeDraftLegs.length > 0
+    ? state.composeDraftLegs
+    : [{ home: "", away: "", league: "", market: "1X2", pick: "", odds: "1.95" }];
+  const legsWrap = el("div", { style: { display: "flex", flexDirection: "column", gap: "8px", marginBottom: "10px" } });
+  composeLegs.forEach((leg, idx) => {
+    legsWrap.appendChild(
+      el("div", { class: "sub-item", style: { padding: "8px" } }, [
+        el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", marginBottom: "6px" } }, [
+          el("span", { class: "sub", style: { fontWeight: "800", fontSize: "11.5px" }, text: `Leg ${idx + 1}` }),
+          composeLegs.length > 1
+            ? el("button", {
+                type: "button",
+                class: "btn btn-outline btn-sm",
+                style: { fontSize: "10.5px", padding: "2px 8px" },
+                text: "Remove",
+                onClick: () => actions.removeComposeLeg && actions.removeComposeLeg(idx)
+              })
+            : null
+        ]),
+        el("input", { class: "input", placeholder: "Home team", id: `comp-home-${idx}`, value: leg.home || "", onInput: (e) => actions.updateComposeLeg && actions.updateComposeLeg(idx, "home", e.target.value) }),
+        el("input", { class: "input", placeholder: "Away team", id: `comp-away-${idx}`, value: leg.away || "", onInput: (e) => actions.updateComposeLeg && actions.updateComposeLeg(idx, "away", e.target.value) }),
+        el("input", { class: "input", placeholder: "League e.g. Premier League", id: `comp-league-${idx}`, value: leg.league || "", onInput: (e) => actions.updateComposeLeg && actions.updateComposeLeg(idx, "league", e.target.value) }),
+        el("div", { class: "row" }, [
+          el("input", { class: "input", placeholder: "Market", id: `comp-market-${idx}`, value: leg.market || "1X2", onInput: (e) => actions.updateComposeLeg && actions.updateComposeLeg(idx, "market", e.target.value) }),
+          el("input", { class: "input", placeholder: "Pick e.g. Over 1.5", id: `comp-pick-${idx}`, value: leg.pick || "", onInput: (e) => actions.updateComposeLeg && actions.updateComposeLeg(idx, "pick", e.target.value) }),
+          el("input", { class: "input", type: "number", step: "0.01", placeholder: "Odds", id: `comp-odds-${idx}`, value: leg.odds || "1.50", onInput: (e) => actions.updateComposeLeg && actions.updateComposeLeg(idx, "odds", e.target.value) })
+        ])
+      ])
+    );
+  });
+
+  const combinedOdds = composeLegs.reduce((acc, l) => acc * Math.max(1.01, Number(l.odds) || 1), 1);
   container.appendChild(
     el("div", { class: "card card-gold" }, [
       el("h2", { class: "section-title", text: "Compose & Publish Slip" }),
-      el("input", { class: "input", placeholder: "Slip title e.g. Weekend Value 3-Fold", id: "comp-title" }),
-      el("input", { class: "input", placeholder: "Home team", id: "comp-home" }),
-      el("input", { class: "input", placeholder: "Away team", id: "comp-away" }),
-      el("input", { class: "input", placeholder: "League e.g. Tanzania Premier League", id: "comp-league" }),
-      el("div", { class: "row" }, [
-        el("input", { class: "input", placeholder: "Market e.g. 1X2", value: "1X2", id: "comp-market" }),
-        el("input", { class: "input", placeholder: "Pick e.g. 1", id: "comp-pick" }),
-        el("input", { class: "input", type: "number", step: "0.01", placeholder: "Odds", value: "1.95", id: "comp-odds" })
+      el("input", { class: "input", placeholder: "Slip title e.g. Admin Best 3-Fold", id: "comp-title", value: state.composeTitle || "", onInput: (e) => actions.setComposeField && actions.setComposeField("composeTitle", e.target.value) }),
+      legsWrap,
+      el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", marginBottom: "10px" } }, [
+        el("button", {
+          type: "button",
+          class: "btn btn-outline btn-sm",
+          text: "+ Add Leg",
+          onClick: () => actions.addComposeLeg && actions.addComposeLeg()
+        }),
+        el("span", { class: "gold", style: { fontWeight: "900", fontSize: "13px" }, text: `Total Odds: ${fmtOdds(combinedOdds)}x` })
       ]),
-      el("input", { class: "input", placeholder: "SportyBet TZ booking code (optional)", id: "comp-code-sb" }),
+      el("input", { class: "input", placeholder: "SportyBet TZ booking code (optional)", id: "comp-code-sb", value: state.composeCodeSb || "", onInput: (e) => actions.setComposeField && actions.setComposeField("composeCodeSb", e.target.value) }),
       isAdmin
         ? el("label", { class: "row-wrap sub", style: { marginBottom: "10px", padding: "8px 10px", border: "1px solid var(--gold)", borderRadius: "10px", color: "var(--gold)", fontWeight: "700" } }, [
-            el("input", { type: "checkbox", id: "comp-sotd" }),
-            "Publish as Admin Slip of Day"
+            el("input", { type: "checkbox", id: "comp-sotd", checked: Boolean(state.composeIsSotd), onChange: (e) => actions.setComposeField && actions.setComposeField("composeIsSotd", e.target.checked) }),
+            "Publish as Admin Slip of Day (saved permanently in history)"
           ])
         : null,
       el("button", {
         class: "btn btn-gold",
         text: "Publish Slip to Android & Web",
         onClick: () => {
-          const title = document.getElementById("comp-title").value.trim() || "GOLDENODDS Slip";
-          const home = document.getElementById("comp-home").value.trim();
-          const away = document.getElementById("comp-away").value.trim();
-          const league = document.getElementById("comp-league").value.trim() || "Football";
-          const market = document.getElementById("comp-market").value.trim() || "1X2";
-          const pick = document.getElementById("comp-pick").value.trim() || "1";
-          const odds = Math.max(1.01, Number(document.getElementById("comp-odds").value) || 1.5);
-          const codeSb = document.getElementById("comp-code-sb").value.trim().toUpperCase();
+          const title = (document.getElementById("comp-title")?.value || state.composeTitle || "").trim() || "GOLDENODDS Slip";
+          const codeSb = (document.getElementById("comp-code-sb")?.value || state.composeCodeSb || "").trim().toUpperCase();
           const isSotd = Boolean(document.getElementById("comp-sotd")?.checked);
-          if (!home || !away) return showToast("Enter both home and away teams.");
-          actions.publishSlip({ title, home, away, league, market, pick, odds, codeSb, isSotd });
+          const validLegs = composeLegs
+            .map((l, idx) => ({
+              home: (document.getElementById(`comp-home-${idx}`)?.value ?? l.home ?? "").trim(),
+              away: (document.getElementById(`comp-away-${idx}`)?.value ?? l.away ?? "").trim(),
+              league: (document.getElementById(`comp-league-${idx}`)?.value ?? l.league ?? "").trim() || "Football",
+              market: (document.getElementById(`comp-market-${idx}`)?.value ?? l.market ?? "").trim() || "1X2",
+              pick: (document.getElementById(`comp-pick-${idx}`)?.value ?? l.pick ?? "").trim() || "1",
+              odds: Math.max(1.01, Number(document.getElementById(`comp-odds-${idx}`)?.value ?? l.odds) || 1.5)
+            }))
+            .filter((l) => l.home && l.away);
+          if (validLegs.length === 0) return showToast("Enter both home and away teams.");
+          const first = validLegs[0];
+          const totalOdds = Number(validLegs.reduce((acc, l) => acc * l.odds, 1).toFixed(2));
+          actions.publishSlip({ title, home: first.home, away: first.away, league: first.league, market: first.market, pick: first.pick, odds: totalOdds, legs: validLegs, codeSb, isSotd });
         }
       })
     ])

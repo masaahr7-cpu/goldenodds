@@ -109,6 +109,7 @@ let activeDatabaseId = String(DATABASE_ID || "").trim();
 let publicListenersAttached = false;
 
 const AI_SLIPS_LOCAL_KEY = "goldenodds_ai_slips";
+const DAILY_SLIPS_LOCAL_KEY = "goldenodds_daily_slips_v1";
 const WON_SLIPS_LOCAL_KEY = "goldenodds_won_slips";
 
 function cleanPhotoUrl(raw) {
@@ -119,10 +120,33 @@ function cleanPhotoUrl(raw) {
   return s;
 }
 
+function loadLocalDailySlips() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(DAILY_SLIPS_LOCAL_KEY) || "[]");
+    return Array.isArray(raw) ? raw.filter((s) => s && (s.id || s.date)) : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveLocalDailySlips(list) {
+  const clean = (Array.isArray(list) ? list : [])
+    .filter((s) => s && (s.id || s.date))
+    .slice(0, 120);
+  try {
+    localStorage.setItem(DAILY_SLIPS_LOCAL_KEY, JSON.stringify(clean));
+  } catch {}
+  return clean;
+}
+
+function hasSlipLegs(s) {
+  return Boolean(s && ((Array.isArray(s.matches) && s.matches.length > 0) || (Array.isArray(s.legs) && s.legs.length > 0)));
+}
+
 function loadLocalAiSlips() {
   try {
     const raw = JSON.parse(localStorage.getItem(AI_SLIPS_LOCAL_KEY) || "[]");
-    return Array.isArray(raw) ? raw.filter((s) => s && s.date && Array.isArray(s.matches)) : [];
+    return Array.isArray(raw) ? raw.filter((s) => s && s.date && hasSlipLegs(s)) : [];
   } catch {
     return [];
   }
@@ -130,9 +154,9 @@ function loadLocalAiSlips() {
 
 function saveLocalAiSlips(list) {
   const clean = (Array.isArray(list) ? list : [])
-    .filter((s) => s && s.date && Array.isArray(s.matches))
+    .filter((s) => s && s.date && hasSlipLegs(s))
     .sort((a, b) => String(b.date).localeCompare(String(a.date)))
-    .slice(0, 30);
+    .slice(0, 60);
   try {
     localStorage.setItem(AI_SLIPS_LOCAL_KEY, JSON.stringify(clean));
   } catch {}
@@ -386,33 +410,43 @@ async function updatePresence(isOnline, notifyPeers = false) {
   const uid = fbUser.uid;
   const onlineFlag = Boolean(isOnline);
   const uname = cleanLeaderboardUsername(state.profile?.username || state.profile?.name || deriveAuthUsername(fbUser)) || deriveAuthUsername(fbUser);
+  const safeName = uname.length >= 2 ? uname : "Player";
   const photoURL = cleanPhotoUrl(state.profile?.photoURL || fbUser.photoURL || "");
+  const nowIso = new Date().toISOString();
   try {
     const payload = {
       uid,
-      username: uname,
+      username: safeName,
       email: fbUser.email || "",
       photoURL,
       isOnline: onlineFlag,
       lastSeen: serverTimestamp(),
-      lastActive: serverTimestamp()
+      lastActive: serverTimestamp(),
+      updatedAt: nowIso
     };
-    await Promise.all([
-      setDoc(doc(db, "profiles", uid), payload, { merge: true }),
-      setDoc(doc(db, "leaderboard", uid), { isOnline: onlineFlag, lastActive: serverTimestamp() }, { merge: true })
-    ]);
+    await setDoc(doc(db, "profiles", uid), payload, { merge: true });
     presenceErrorShown = false;
+    state.profilesError = "";
     if (onlineFlag && notifyPeers && onlineNotifSentForUid !== uid) {
       onlineNotifSentForUid = uid;
-      notifyOnlineFriends(`${uname} is online 🟢`, "Tap Home or Ranks to see live slips together.", "presence");
+      notifyOnlineFriends(`${safeName} is online 🟢`, "Tap Home or Ranks to see live slips together.", "presence");
     }
   } catch (error) {
-    console.error("Presence update failed: " + (error?.message || error));
+    console.error("Presence update failed (profiles): " + (error?.message || error));
+    state.profilesError = error?.message || String(error);
     if (!presenceErrorShown) {
       presenceErrorShown = true;
       showToast("Failed to go online: " + (error?.message || error) + " Check Firestore Rules");
     }
   }
+  // Update leaderboard separately so a missing leaderboard doc never breaks online presence
+  try {
+    const lbRef = doc(db, "leaderboard", uid);
+    const lbSnap = await getDoc(lbRef);
+    if (lbSnap.exists()) {
+      await setDoc(lbRef, { isOnline: onlineFlag, lastActive: serverTimestamp() }, { merge: true });
+    }
+  } catch {}
 }
 
 function requestBrowserNotifPermission() {
@@ -553,9 +587,14 @@ async function applyFirebaseUserToState(fbUser, methodOverride = "", redirectToH
   resetRecaptcha();
   render();
 
+  // Attach owner-scoped Firestore listeners & ensure user doc/device exist
+  ensureUserProfile(fbUser);
+  registerThisDevice(fbUser);
+  attachUserListeners(fbUser);
+
   const synced = await syncFirebaseProfileAndLeaderboard(fbUser, authMethod);
   if (synced && state.user?.uid === fbUser.uid) {
-    state.profile = { ...synced, name: synced.username };
+    state.profile = { ...(state.profile || {}), ...synced, name: synced.username };
     state.profilePhoto = synced.photoBase64 || synced.photoURL || photoURL;
     if (synced.photoBase64) saveLocalProfilePhoto(fbUser.uid, synced.photoBase64);
     render();
@@ -563,6 +602,7 @@ async function applyFirebaseUserToState(fbUser, methodOverride = "", redirectToH
   fetchGlobalLeaderboard();
   requestBrowserNotifPermission();
   updatePresence(true, true);
+  syncAdminRequestsListener();
 
   if (redirectToHome && (state.route === "/account" || state.route === "/login")) {
     go("/", true);
@@ -1319,12 +1359,20 @@ const state = {
   battleSlipDraft: { title: "", totalOdds: "" },
   homeSlipTab: "both",
   onlineProfiles: [],
+  profilesError: "",
+  showAllMembers: false,
+  archiveFilter: "all",
+  dailySlipsLoaded: false,
   dailyAdminSlip: null,
-  dailySlipsList: [],
+  dailySlipsList: loadLocalDailySlips(),
   aiSlip: null,
   aiHistorySlips: loadLocalAiSlips(),
   adminRequests: [],
   adminRequestSent: false,
+  composeTitle: "",
+  composeCodeSb: "",
+  composeIsSotd: false,
+  composeDraftLegs: [{ home: "", away: "", league: "", market: "1X2", pick: "", odds: "1.95" }],
   wonSlips: [],
   wonSlipsLoading: true,
   showShareWonForm: false,
@@ -1572,17 +1620,41 @@ function normalizeDailyAiPayload(raw, dateKey) {
 
 async function ensureAndSettleGoldenAiSlip(forceRegenerate = false) {
   const dateKey = currentAiSlipDateKey();
-  const fromDaily = (state.dailySlipsList || []).find((s) => s.id === dateKey || (s.type === "ai" && s.date === dateKey));
-  const fromHistory = (state.aiHistorySlips || []).find((s) => s.date === dateKey);
-  const existingToday = fromDaily || fromHistory || (state.aiSlip && state.aiSlip.date === dateKey && !state.aiSlip.isYesterday ? state.aiSlip : null);
   const canWriteCloud = Boolean(db && fbAuth?.currentUser);
+  let fromDaily = (state.dailySlipsList || []).find((s) => s.id === dateKey || (s.type === "ai" && s.date === dateKey));
+  let fromHistory = (state.aiHistorySlips || []).find((s) => s.date === dateKey);
 
+  // Critical anti-overwrite guard: check Firestore directly before generating a new AI slip for today!
+  if (!forceRegenerate && !fromDaily && db) {
+    try {
+      const [dSnap, aSnap] = await Promise.all([
+        getDoc(doc(db, "dailySlips", dateKey)),
+        getDoc(doc(db, "aiSlips", dateKey))
+      ]);
+      if (dSnap.exists()) {
+        fromDaily = { id: dSnap.id, ...dSnap.data({ serverTimestamps: "estimate" }) };
+      } else if (aSnap.exists()) {
+        fromHistory = { date: aSnap.id, ...aSnap.data({ serverTimestamps: "estimate" }) };
+      }
+    } catch {}
+  }
+
+  const existingToday = fromDaily || fromHistory || (state.aiSlip && state.aiSlip.date === dateKey && !state.aiSlip.isYesterday ? state.aiSlip : null);
   let active = existingToday ? normalizeDailyAiPayload(existingToday, dateKey) : null;
-  if ((!active || forceRegenerate) && state.liveMatches.length > 0) {
+
+  if (active && !forceRegenerate) {
+    state.aiSlip = active;
+    upsertAiSlipInHistory(active);
+  } else if ((!active || forceRegenerate) && state.liveMatches.length > 0) {
+    // Only auto-generate when today's slip truly doesn't exist in cloud/cache, or admin clicked Regenerate
     const picked = pickDailyGoldenAiSlip(state.liveMatches, dateKey);
     if (picked) {
       active = normalizeDailyAiPayload(picked, dateKey);
       upsertAiSlipInHistory(active);
+      state.dailySlipsList = saveLocalDailySlips([
+        { id: dateKey, ...active },
+        ...(state.dailySlipsList || []).filter((d) => d.id !== dateKey)
+      ]);
       if (canWriteCloud) {
         const cloudDoc = {
           ...active,
@@ -1745,18 +1817,20 @@ async function ensureUserProfile(user) {
     if (!snap.exists()) {
       const isFounder = user.emailVerified && ADMIN_EMAILS.has(String(user.email || "").toLowerCase());
       await setDoc(ref, {
-        uid: user.uid,
-        name: user.displayName || (user.email ? user.email.split("@")[0] : "GOLDENODDS Member"),
+        userId: user.uid,
+        name: deriveAuthUsername(user) || "GOLDENODDS Member",
         email: user.email || "",
         phone: user.phoneNumber || "",
         role: isFounder ? "founder" : "user",
         defaultBookie: state.defaultBookie || DEFAULT_BOOKIE,
-        ageConfirmed18: true,
+        is18: true,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp()
       });
     }
-  } catch {}
+  } catch (error) {
+    console.warn("ensureUserProfile skipped:", error?.message || error);
+  }
 }
 
 async function registerThisDevice(user) {
@@ -1765,14 +1839,18 @@ async function registerThisDevice(user) {
     await setDoc(
       doc(db, "users", user.uid, "devices", state.deviceId),
       {
+        userId: user.uid,
         deviceId: state.deviceId,
-        deviceName: state.deviceName,
-        platform: /iPhone|iPad|iPod/i.test(navigator.userAgent || "") ? "ios-web" : "web",
+        deviceName: String(state.deviceName || "Web Browser").slice(0, 80),
+        platform: /iPhone|iPad|iPod/i.test(navigator.userAgent || "") ? "ios" : "web",
+        revoked: false,
         lastActiveAt: serverTimestamp()
       },
       { merge: true }
     );
-  } catch {}
+  } catch (error) {
+    console.warn("registerThisDevice skipped:", error?.message || error);
+  }
 }
 
 async function logHistory(type, title, meta = "") {
@@ -2082,12 +2160,13 @@ function attachPublicListeners() {
     render();
   }, () => {});
 
-  // Real-time Unified Daily Slips listener (Admin Slip of the Day + Golden AI Slip)
+  // Real-time Unified Daily Slips listener (Admin Slip of the Day + Golden AI Slip + Full History Archive)
   onSnapshot(
     collection(db, "dailySlips"),
     (snap) => {
-      const docs = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
-      state.dailySlipsList = docs;
+      const docs = snap.docs.map((d) => ({ id: d.id, ...d.data({ serverTimestamps: "estimate" }) }));
+      state.dailySlipsList = saveLocalDailySlips(docs);
+      state.dailySlipsLoaded = true;
       const todayKey = currentAiSlipDateKey();
       const adminDoc = docs.find((d) => d.id === `${todayKey}_admin` || (d.type === "admin" && d.date === todayKey)) || null;
       state.dailyAdminSlip = adminDoc;
@@ -2106,16 +2185,18 @@ function attachPublicListeners() {
       if (state.route === "/" || state.modal === "ai-profile") render();
     },
     (error) => {
+      state.dailySlipsLoaded = true;
       console.error("Firestore dailySlips listener failed: " + (error?.message || error));
     }
   );
 
-  // Real-time Online Presence listener (PC + Phone see each other online in <5s)
+  // Real-time Online Presence & Joined Members listener (PC + Phone see each other online in <5s)
   onSnapshot(
     collection(db, "profiles"),
     (snap) => {
-      const allProfiles = snap.docs.map((d) => ({ id: d.id, uid: d.id, ...d.data() }));
+      const allProfiles = snap.docs.map((d) => ({ id: d.id, uid: d.id, ...d.data({ serverTimestamps: "estimate" }) }));
       state.onlineProfiles = allProfiles;
+      state.profilesError = "";
       if (state.user && !state.user.isLocal) {
         const selfPub = allProfiles.find((p) => (p.uid || p.id) === state.user.uid);
         if (selfPub) {
@@ -2129,15 +2210,17 @@ function attachPublicListeners() {
       }
       const now = Date.now();
       const onlineCount = allProfiles.filter((p) => {
-        const seen = p.lastSeen?.toMillis?.() || Number(p.lastSeen) || p.lastActive?.toMillis?.() || 0;
+        const seen = p.lastSeen?.toMillis?.() || Number(p.lastSeen) || p.lastActive?.toMillis?.() || Date.parse(p.updatedAt || "") || 0;
         return p.isOnline !== false && seen > 0 && now - seen < 300000;
       }).length;
-      console.log("ONLINE:", onlineCount);
+      console.log("ONLINE:", onlineCount, "TOTAL JOINED:", allProfiles.length);
       if (state.route === "/" || state.route === "/ranks" || state.route === "/battles" || state.route === "/account" || state.route === "/admin" || state.route === "/admin/system") render();
       else if (state.modal === "match-stats" && state.matchDetailTab === "chat") renderModal();
     },
     (error) => {
+      state.profilesError = error?.message || "Permission denied";
       console.error("Firestore profiles listener failed: " + (error?.message || error));
+      if (state.route === "/") render();
     }
   );
 
@@ -3501,10 +3584,23 @@ const actions = {
   },
   runStandaloneConvert,
 
-  async publishSlip({ title, home, away, league, market, pick, odds, codeSb, isSotd }) {
+  async publishSlip({ title, home, away, league, market, pick, odds, legs, codeSb, isSotd }) {
     if (!state.user) return go("/account");
     const isAdmin = isCurrentUserAdmin();
     const tipsterName = state.profile?.name || state.user.displayName || "Tipster";
+    const normalizedLegs = (Array.isArray(legs) && legs.length > 0 ? legs : [{ home, away, league, market, pick, odds }]).map((l) => ({
+      match: `${l.home} vs ${l.away}`,
+      home: l.home,
+      away: l.away,
+      league: l.league || "Football",
+      market: l.market || "1X2",
+      pick: l.pick || l.selection || "1",
+      selection: l.pick || l.selection || "1",
+      odd: Math.max(1.01, Number(l.odds || l.odd) || 1.5),
+      odds: Math.max(1.01, Number(l.odds || l.odd) || 1.5),
+      result: "pending"
+    }));
+    const computedTotalOdds = Number(normalizedLegs.reduce((acc, l) => acc * l.odds, 1).toFixed(2));
     if (state.user.isLocal) {
       state.mySlips = [
         {
@@ -3514,8 +3610,8 @@ const actions = {
           tipsterName,
           title,
           status: "PENDING",
-          totalOdds: odds,
-          legs: [{ home, away, league, market, selection: pick, odds }],
+          totalOdds: computedTotalOdds,
+          legs: normalizedLegs,
           bookingCodes: codeSb ? { sportybet_code: codeSb } : {},
           bookmakerCode: codeSb || "",
           createdAt: Date.now()
@@ -3530,7 +3626,7 @@ const actions = {
         slips: 1,
         photoBase64: state.profilePhoto || ""
       });
-      logHistory("publish", `Saved "${title}"`, `${fmtOdds(odds)}x`);
+      logHistory("publish", `Saved "${title}"`, `${fmtOdds(computedTotalOdds)}x`);
       showToast(
         res.ok
           ? `Slip published by ${tipsterName} (+10 pts globally)!`
@@ -3541,32 +3637,27 @@ const actions = {
     }
     try {
       const dateKey = currentAiSlipDateKey();
-      const legObj = {
-        match: `${home} vs ${away}`,
-        home,
-        away,
-        league,
-        market,
-        pick,
-        selection: pick,
-        odd: Number(odds) || 1.5,
-        odds: Number(odds) || 1.5
-      };
       if (isAdmin && isSotd) {
         const adminDocId = `${dateKey}_admin`;
-        await setDoc(doc(db, "dailySlips", adminDocId), {
+        const adminPayload = {
           type: "admin",
           date: dateKey,
           title: title || "Admin Slip of the Day",
           tipsterName,
           uid: state.user.uid,
-          legs: [legObj],
-          totalOdds: Math.max(1.01, Number(odds) || 1.5),
+          legs: normalizedLegs,
+          totalOdds: Math.max(1.01, computedTotalOdds),
           bookingCode: codeSb || "",
           status: "pending",
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp()
-        }, { merge: true });
+        };
+        await setDoc(doc(db, "dailySlips", adminDocId), adminPayload, { merge: true });
+        state.dailyAdminSlip = { id: adminDocId, ...adminPayload, createdAt: Date.now(), updatedAt: Date.now() };
+        state.dailySlipsList = saveLocalDailySlips([
+          state.dailyAdminSlip,
+          ...(state.dailySlipsList || []).filter((d) => d.id !== adminDocId)
+        ]);
         console.log("Firestore write success: dailySlips/" + adminDocId);
       }
       await addDoc(collection(db, "slips"), {
@@ -3575,11 +3666,11 @@ const actions = {
         tipsterName,
         title,
         status: "PENDING",
-        totalOdds: odds,
+        totalOdds: computedTotalOdds,
         isSlipOfDay: isAdmin ? Boolean(isSotd) : false,
         isAi: false,
         approved: true,
-        legs: [legObj],
+        legs: normalizedLegs,
         bookingCodes: codeSb ? { sportybet_code: codeSb } : {},
         createdAt: serverTimestamp()
       });
@@ -3588,8 +3679,8 @@ const actions = {
         username: tipsterName,
         photoURL: cleanPhotoUrl(state.profile?.photoURL || fbAuth?.currentUser?.photoURL || ""),
         type: "acca",
-        matches: [legObj],
-        totalOdds: odds,
+        matches: normalizedLegs,
+        totalOdds: computedTotalOdds,
         stake: Number(state.stakeTzs) || 0,
         wonAmount: 0,
         imageUrl: "",
@@ -3601,6 +3692,10 @@ const actions = {
       console.log("Firestore write success: slips & communityPosts (published)");
       logHistory("publish", `Published "${title}"`, `${fmtOdds(odds)}x`);
       await syncUserProgressToFirestore({ addPoints: 10, addWins: 0, addSlips: 1 });
+      state.composeTitle = "";
+      state.composeCodeSb = "";
+      state.composeIsSotd = false;
+      state.composeDraftLegs = [{ home: "", away: "", league: "", market: "1X2", pick: "", odds: "1.95" }];
       if (isAdmin && isSotd) {
         showToast("Admin Slip of the Day published live! ✅");
         go("/");
@@ -4258,9 +4353,81 @@ const actions = {
     state.authMethodActive = "";
     state.adminRequests = [];
     state.adminRequestSent = false;
-    detachAdminRequestsListener();
+    clearUserListeners();
     showToast("Logged out.");
     render();
+  },
+  toggleAllMembers() {
+    state.showAllMembers = !state.showAllMembers;
+    render();
+  },
+  setArchiveFilter(filter) {
+    state.archiveFilter = filter || "all";
+    render();
+  },
+  setComposeField(field, val) {
+    state[field] = val;
+  },
+  addComposeLeg() {
+    const cur = Array.isArray(state.composeDraftLegs) ? [...state.composeDraftLegs] : [];
+    if (cur.length >= 15) return showToast("Max 15 legs per slip.");
+    cur.push({ home: "", away: "", league: "", market: "1X2", pick: "", odds: "1.50" });
+    state.composeDraftLegs = cur;
+    render();
+  },
+  removeComposeLeg(idx) {
+    const cur = Array.isArray(state.composeDraftLegs) ? [...state.composeDraftLegs] : [];
+    if (cur.length <= 1) return;
+    cur.splice(idx, 1);
+    state.composeDraftLegs = cur;
+    render();
+  },
+  updateComposeLeg(idx, field, val) {
+    const cur = Array.isArray(state.composeDraftLegs) ? [...state.composeDraftLegs] : [];
+    if (!cur[idx]) return;
+    cur[idx] = { ...cur[idx], [field]: val };
+    state.composeDraftLegs = cur;
+  },
+  async setDailySlipStatus(slip, status) {
+    if (!isCurrentUserAdmin()) {
+      showToast("Admin access required.");
+      return;
+    }
+    const cleanStatus = ["won", "lost", "pending"].includes(String(status || "").toLowerCase())
+      ? String(status).toLowerCase()
+      : "pending";
+    const kind = slip?.type === "admin" || String(slip?.id || "").endsWith("_admin") ? "admin" : "ai";
+    const dateKey = String(slip?.date || String(slip?.id || "").replace(/_admin$/, "") || currentAiSlipDateKey());
+    const docId = kind === "admin" ? `${dateKey}_admin` : dateKey;
+    const legs = Array.isArray(slip?.legs) && slip.legs.length > 0 ? slip.legs : (Array.isArray(slip?.matches) ? slip.matches : []);
+    if (legs.length === 0) return showToast("Slip has no legs.");
+    const totalOdds = Math.max(1.01, Number(slip?.totalOdds) || 1.5);
+    const patch = {
+      type: kind,
+      date: dateKey,
+      legs,
+      ...(kind === "ai" ? { matches: legs, confidence: Number(slip?.confidence) || 74 } : {}),
+      totalOdds,
+      status: cleanStatus,
+      updatedAt: serverTimestamp()
+    };
+    try {
+      await setDoc(doc(db, "dailySlips", docId), patch, { merge: true });
+      if (kind === "ai") {
+        await setDoc(doc(db, "aiSlips", dateKey), { date: dateKey, matches: legs, totalOdds, confidence: Number(slip?.confidence) || 74, status: cleanStatus }, { merge: true });
+      }
+      state.dailySlipsList = saveLocalDailySlips(
+        state.dailySlipsList.map((d) => (d.id === docId ? { ...d, status: cleanStatus } : d))
+      );
+      if (kind === "ai") {
+        upsertAiSlipInHistory({ ...slip, date: dateKey, legs, matches: legs, totalOdds, status: cleanStatus });
+      }
+      showToast(`Marked ${kind === "admin" ? "Admin" : "AI"} slip (${dateKey}) as ${cleanStatus.toUpperCase()} ✅`);
+      render();
+    } catch (error) {
+      console.error("setDailySlipStatus failed: " + (error?.message || error));
+      showToast("Update failed: " + (error?.message || error));
+    }
   },
   async refreshAiSlip() {
     await refreshLive(false);
