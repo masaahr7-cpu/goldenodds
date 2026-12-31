@@ -9,25 +9,18 @@ export const MAX_WON_SLIP_IMAGE_CHARS = 680000;
 
 /**
  * Returns the active AI slip date key (YYYY-MM-DD) in East Africa Time (EAT).
- * Rolls over every day at 06:00 EAT.
+ * Rolls over every day at 00:00 EAT.
  */
 export function currentAiSlipDateKey(nowMs = Date.now()) {
   const parts = new Intl.DateTimeFormat("en-CA", {
     timeZone: "Africa/Dar_es_Salaam",
     year: "numeric",
     month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    hourCycle: "h23"
+    day: "2-digit"
   }).formatToParts(new Date(nowMs));
 
   const map = {};
   for (const p of parts) map[p.type] = p.value;
-  const hour = Number(map.hour || 0);
-  if (hour < 6) {
-    // Before 06:00 EAT, keep yesterday's daily AI slip active
-    return currentAiSlipDateKey(nowMs - 7 * 3600 * 1000);
-  }
   return `${map.year}-${map.month}-${map.day}`;
 }
 
@@ -42,79 +35,65 @@ function stableHash(str) {
 }
 
 /**
- * Builds 1 high-confidence low-odds market candidate (1.20–1.60) from a real ESPN fixture.
+ * Builds 1 high-confidence market candidate (1.30–1.80) from any fixture in Today's Fixtures.
+ * Markets: Favourite to Win, Over 1.5 Goals, or BTTS Yes.
  */
 function buildAiPickCandidate(m) {
+  const home = String(m?.homeName || m?.homeTeam || "Home").trim();
+  const away = String(m?.awayName || m?.awayTeam || "Away").trim();
+  const league = String(m?.leagueName || m?.league || "Football").trim();
   const o = m?.odds || {};
-  const o1 = Number(o.o1) || 2.1;
-  const o2 = Number(o.o2) || 3.2;
-  const ox = Number(o.ox) || 3.4;
-  const over25 = Number(o.over25) || 1.95;
-  const under25 = Number(o.under25) || 1.95;
-  const h = stableHash(`${m.fixtureId}|${m.homeName}|${m.awayName}`);
+  const o1 = Number(o.o1) || 1.85;
+  const o2 = Number(o.o2) || 2.85;
+  const over25 = Number(o.over25) || 1.88;
+  const bttsYes = Number(o.bttsYes) || 1.72;
+  const h = stableHash(`${m.fixtureId || m.id}|${home}|${away}`);
 
-  // Derive realistic safe-market odds from the fixture's indicative odds
-  const over15Odds = Number(Math.min(1.56, Math.max(1.20, 1.08 + (over25 - 1.50) * 0.42)).toFixed(2));
-  const under35Odds = Number(Math.min(1.55, Math.max(1.21, 1.12 + (under25 - 1.50) * 0.36)).toFixed(2));
-  const home1xOdds = Number(Math.min(1.58, Math.max(1.20, 1 / (1 / o1 + 1 / ox) * 0.96)).toFixed(2));
-  const awayX2Odds = Number(Math.min(1.59, Math.max(1.22, 1 / (1 / o2 + 1 / ox) * 0.96)).toFixed(2));
-
-  const homeStrong = o1 <= 2.15 && home1xOdds >= 1.20 && home1xOdds <= 1.58;
-  const awayStrong = o2 <= 2.10 && awayX2Odds >= 1.20 && awayX2Odds <= 1.58;
-  const attacking = over25 <= 1.98;
-  const tightMatch = under25 <= 1.95;
+  // Derive realistic safe odds in 1.30–1.80 band
+  const over15Odds = Number(Math.min(1.62, Math.max(1.30, 1.15 + (over25 - 1.50) * 0.45)).toFixed(2));
+  const bttsOdds = Number(Math.min(1.80, Math.max(1.42, bttsYes)).toFixed(2));
+  const favOdds = o1 <= o2 ? o1 : o2;
+  const favSide = o1 <= o2 ? home : away;
+  const favInBand = favOdds >= 1.30 && favOdds <= 1.80;
 
   let pick = "Over 1.5 Goals";
   let market = "O/U 1.5";
-  let odds = over15Odds;
-  let reason = `${m.homeName} & ${m.awayName} fixtures average high shot volume — low-variance goals line.`;
-  let homeAdvBonus = 0;
+  let odd = over15Odds;
+  let reason = `${home} vs ${away} shows strong attacking tempo — solid Over 1.5 Goals spot.`;
+  let homeAdvBonus = o1 < o2 ? 4 : 2;
 
-  if (homeStrong && (h % 3 === 0 || !attacking)) {
-    pick = "Home or Draw (1X)";
-    market = "Double Chance";
-    odds = home1xOdds;
-    homeAdvBonus = 5;
-    reason = `Strong home advantage for ${m.homeName} (${o1.toFixed(2)} win price) + solid recent form.`;
-  } else if (attacking && (h % 2 === 0)) {
-    pick = "Over 1.5 Goals";
-    market = "O/U 1.5";
-    odds = over15Odds;
-    homeAdvBonus = o1 < o2 ? 3 : 1;
-    reason = `${m.homeName} scored consistently at home with open attacking tempo expected.`;
-  } else if (tightMatch) {
-    pick = "Under 3.5 Goals";
-    market = "O/U 3.5";
-    odds = under35Odds;
+  if (favInBand && (h % 3 !== 2)) {
+    pick = `${favSide} to Win`;
+    market = "1X2";
+    odd = Number(favOdds.toFixed(2));
+    homeAdvBonus = o1 <= o2 ? 6 : 3;
+    reason = `${favSide} priced as clear favourite (${odd.toFixed(2)}) based on form and ratings.`;
+  } else if (bttsYes <= 1.82 && (h % 3 === 1)) {
+    pick = "BTTS (Both Teams Score)";
+    market = "BTTS";
+    odd = bttsOdds;
     homeAdvBonus = 2;
-    reason = `Disciplined defensive profiles on both sides point to a controlled scoreline.`;
-  } else if (awayStrong) {
-    pick = "Draw or Away (X2)";
-    market = "Double Chance";
-    odds = awayX2Odds;
-    homeAdvBonus = 2;
-    reason = `${m.awayName} carries strong away pricing (${o2.toFixed(2)}) with double-chance protection.`;
+    reason = `Both ${home} and ${away} create steady chances — strong BTTS value.`;
   }
 
-  // Clamp strictly into requested 1.20–1.60 window
-  odds = Number(Math.min(1.60, Math.max(1.20, odds)).toFixed(2));
-  // Confidence inversely proportional to odds + home advantage bonus + small form factor
-  const baseConf = Math.round(92 - (odds - 1.20) * 48);
-  const formBonus = (h % 4);
-  const confidence = Math.min(93, Math.max(66, baseConf + homeAdvBonus + formBonus));
+  // Clamp strictly into requested 1.30–1.80 window
+  odd = Number(Math.min(1.80, Math.max(1.30, odd)).toFixed(2));
+  const baseConf = Math.round(90 - (odd - 1.30) * 34);
+  const confidence = Math.min(93, Math.max(66, baseConf + homeAdvBonus + (h % 3)));
 
   return {
-    fixtureId: String(m.fixtureId || ""),
+    fixtureId: String(m.fixtureId || m.id || `${home}_${away}`.replace(/\s+/g, "_")),
     eventId: String(m.eventId || ""),
     leagueSlug: String(m.leagueSlug || ""),
-    match: `${m.homeName} vs ${m.awayName}`,
-    home: String(m.homeName || "Home"),
-    away: String(m.awayName || "Away"),
-    league: String(m.leagueName || ""),
-    kickoffEat: String(m.kickoffEat || "Today"),
+    match: `${home} vs ${away}`,
+    home,
+    away,
+    league,
+    kickoffEat: String(m.kickoffEat || m.minute || "Today"),
     pick,
     market,
-    odds,
+    odd,
+    odds: odd,
     confidence,
     reason,
     result: "pending"
@@ -122,37 +101,62 @@ function buildAiPickCandidate(m) {
 }
 
 /**
- * Picks 3–5 highest-confidence matches from real live/upcoming ESPN fixtures.
- * Returns null when no ESPN fixtures are available yet.
+ * Picks 3–4 safest legs from the EXACT SAME fixtures list as "Today's Fixtures" sidebar.
+ * Targets odds 1.30–1.80 per leg and combined odds roughly 3.00–6.00.
  */
 export function pickDailyGoldenAiSlip(liveMatches, dateKey = currentAiSlipDateKey()) {
-  const realPool = (Array.isArray(liveMatches) ? liveMatches : []).filter(
-    (m) => m && !m.isManualTanzania && m.homeName && m.awayName && m.status !== "FT"
+  const allValid = (Array.isArray(liveMatches) ? liveMatches : []).filter(
+    (m) => m && (m.homeName || m.homeTeam) && (m.awayName || m.awayTeam)
   );
-  if (realPool.length === 0) return null;
+  if (allValid.length === 0) return null;
 
-  // Prefer UPCOMING matches first (so users can still play them), then LIVE/HT
-  const upcoming = realPool.filter((m) => m.status === "UPCOMING");
-  const pool = upcoming.length >= 3 ? upcoming : realPool;
+  const upcoming = allValid.filter((m) => String(m.status || "").toUpperCase() === "UPCOMING");
+  const liveOrUpcoming = allValid.filter((m) => {
+    const st = String(m.status || "").toUpperCase();
+    return st !== "FT" && st !== "FINISHED";
+  });
+  const pool = upcoming.length >= 3 ? upcoming : (liveOrUpcoming.length >= 2 ? liveOrUpcoming : allValid);
 
   const ranked = pool
     .map((m) => buildAiPickCandidate(m))
-    .sort((a, b) => (b.confidence - a.confidence) || (a.odds - b.odds));
+    .sort((a, b) => (b.confidence - a.confidence) || (a.odd - b.odd));
 
-  const targetCount = Math.min(5, Math.max(3, ranked.length >= 4 ? 4 : ranked.length));
-  const selected = ranked.slice(0, Math.min(targetCount, ranked.length));
+  // Pick 3–4 legs targeting totalOdds between 3.00 and 6.00
+  const selected = [];
+  let runningOdds = 1;
+  for (const leg of ranked) {
+    if (selected.length >= 4) break;
+    const nextOdds = runningOdds * leg.odd;
+    if (selected.length >= 3 && nextOdds > 6.2) continue;
+    selected.push(leg);
+    runningOdds = nextOdds;
+  }
   if (selected.length === 0) return null;
 
   const totalOdds = Number(
-    selected.reduce((acc, leg) => acc * (Number(leg.odds) || 1), 1).toFixed(2)
+    selected.reduce((acc, leg) => acc * (Number(leg.odd || leg.odds) || 1), 1).toFixed(2)
   );
   const avgConfidence = Math.round(
     selected.reduce((acc, leg) => acc + (Number(leg.confidence) || 70), 0) / selected.length
   );
 
   return {
+    type: "ai",
     date: dateKey,
     title: "GOLDEN AI SLIP OF THE DAY 🤖",
+    legs: selected.map((l) => ({
+      match: l.match,
+      pick: l.pick,
+      odd: l.odd,
+      odds: l.odd,
+      market: l.market,
+      league: l.league,
+      kickoffEat: l.kickoffEat,
+      confidence: l.confidence,
+      reason: l.reason,
+      fixtureId: l.fixtureId,
+      result: l.result || "pending"
+    })),
     matches: selected,
     totalOdds,
     confidence: avgConfidence,

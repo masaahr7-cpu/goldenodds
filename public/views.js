@@ -7,7 +7,8 @@ import {
   GOLDEN_AI_AVATAR,
   GOLDEN_AI_NAME,
   GOLDEN_AI_UID,
-  computeAiProfileStats
+  computeAiProfileStats,
+  currentAiSlipDateKey
 } from "./golden-ai.js";
 import {
   HOME_LEAGUE_OPTIONS,
@@ -233,9 +234,12 @@ export function renderSlipCard(slip, state, actions, isFeatured = false) {
 }
 
 function isAdminUser(state) {
+  if (!state?.user || state.user.isLocal) return false;
+  if (state?.profile?.isAdmin === true || String(state?.profile?.role || "").toLowerCase() === "admin") {
+    return true;
+  }
   return Boolean(
-    state?.user &&
-    !state.user.isLocal &&
+    state.user.emailVerified &&
     ADMIN_EMAILS.has(String(state.user.email || "").toLowerCase())
   );
 }
@@ -283,24 +287,28 @@ function renderAvatarWithPresence(username, photoSrc, sizePx = 36, online = fals
 export function renderOnlineNowSection(state) {
   const onlineUsers = getOnlineProfiles(state);
   const myUid = state?.user?.uid || "";
-  const card = el("div", { class: "card", id: "online-now-card" }, [
-    el("div", { class: "row", style: { alignItems: "center", justifyContent: "space-between", marginBottom: "4px" } }, [
-      el("div", { style: { display: "flex", alignItems: "center", gap: "6px" } }, [
+  const count = onlineUsers.length;
+  const meIncluded = Boolean(myUid) && onlineUsers.some((p) => p.uid === myUid || p.id === myUid);
+  const othersCount = Math.max(0, meIncluded ? count - 1 : count);
+  const tooltip = `${count} people online now including you`;
+  const subExplain = count === 0
+    ? "Sign in with Google or Phone OTP so your friends see you online here."
+    : meIncluded
+      ? `You + ${othersCount} other${othersCount === 1 ? "" : "s"}`
+      : `${count} online right now (sign in to appear)`;
+
+  const card = el("div", { class: "card", id: "online-now-card", title: tooltip }, [
+    el("div", { class: "row", style: { alignItems: "center", justifyContent: "space-between", marginBottom: "2px" } }, [
+      el("div", { style: { display: "flex", alignItems: "center", gap: "6px" }, title: tooltip }, [
         el("span", { class: "online-dot-inline" }),
-        el("h3", { class: "card-title", style: { margin: 0, fontSize: "14px" }, text: `Online Now (${onlineUsers.length})` })
+        el("h3", { class: "card-title", style: { margin: 0, fontSize: "14px" }, text: `Online Now (${count}) 🟢` })
       ]),
-      el("span", { class: onlineUsers.length > 0 ? "badge badge-green" : "badge badge-muted", text: onlineUsers.length > 0 ? "LIVE" : "QUIET" })
-    ])
+      el("span", { class: count > 0 ? "badge badge-green" : "badge badge-muted", text: count > 0 ? "LIVE" : "QUIET" })
+    ]),
+    el("div", { class: "sub", style: { fontSize: "11px", marginBottom: count > 0 ? "6px" : "0" }, text: subExplain })
   ]);
 
-  if (onlineUsers.length === 0) {
-    card.appendChild(
-      el("p", {
-        class: "sub",
-        style: { margin: "4px 0 0", fontSize: "12px" },
-        text: "Sign in with Google or Phone OTP so your friends see you online here."
-      })
-    );
+  if (count === 0) {
     return card;
   }
 
@@ -338,53 +346,68 @@ function renderSkeletonRows(count = 4) {
 
 export function renderGoldenAiSlipCard(aiSlip, state, actions) {
   const card = el("div", { class: "card card-ai", id: "golden-ai-slip-card" });
+  const admin = isAdminUser(state);
+  const legItems = Array.isArray(aiSlip?.legs) && aiSlip.legs.length > 0
+    ? aiSlip.legs
+    : (Array.isArray(aiSlip?.matches) ? aiSlip.matches : []);
 
-  if (!aiSlip || !Array.isArray(aiSlip.matches) || aiSlip.matches.length === 0) {
+  if (!aiSlip || legItems.length === 0) {
     card.appendChild(
       el("div", { class: "row", style: { alignItems: "center", gap: "10px" } }, [
         renderAvatarCircle(GOLDEN_AI_NAME, GOLDEN_AI_AVATAR, 38),
         el("div", { style: { flex: 1, minWidth: 0 } }, [
           el("h3", { class: "card-title gold", style: { margin: 0 }, text: "GOLDEN AI SLIP OF THE DAY 🤖" }),
-          el("div", { class: "sub", text: state?.liveLoading ? "Analyzing today's live matches..." : "Auto-generated daily from today's ESPN fixtures" })
+          el("div", { class: "sub", text: state?.liveLoading ? "Generating from Today's Fixtures..." : "Tap Refresh to load today's Golden AI picks" })
         ]),
-        el("span", { class: "badge badge-gold", text: state?.liveLoading ? "LOADING" : "AI READY" })
+        el("span", { class: "badge badge-gold", text: state?.liveLoading ? "LOADING" : "SYNCING" })
       ])
     );
-    if (state?.liveLoading) {
-      card.appendChild(renderSkeletonRows(3));
-    } else {
-      card.appendChild(
-        el("p", {
-          class: "sub",
-          style: { marginTop: "10px" },
-          text: "No upcoming fixtures returned yet. Pull down to refresh and generate today's Golden AI Slip."
-        })
-      );
-    }
+    card.appendChild(renderSkeletonRows(3));
+    card.appendChild(
+      el("div", { class: "row-wrap", style: { marginTop: "10px", gap: "8px" } }, [
+        el("button", {
+          type: "button",
+          class: "btn btn-outline btn-sm",
+          text: "Refresh",
+          onClick: () => actions.refreshAiSlip && actions.refreshAiSlip()
+        }),
+        admin
+          ? el("button", {
+              type: "button",
+              class: "btn btn-gold btn-sm",
+              text: "Regenerate AI Slip",
+              onClick: () => actions.regenerateAiSlip && actions.regenerateAiSlip()
+            })
+          : null
+      ])
+    );
     return card;
   }
 
   const st = String(aiSlip.status || "pending").toUpperCase();
   const statusBadgeClass = st === "WON" ? "badge badge-green" : st === "LOST" ? "badge badge-red" : "badge badge-gold";
+  const todayKey = currentAiSlipDateKey();
+  const isYesterday = Boolean(aiSlip.isYesterday) || (aiSlip.date && aiSlip.date !== todayKey);
 
   card.appendChild(
     el("div", { class: "row", style: { alignItems: "center", gap: "10px" } }, [
       renderAvatarCircle(GOLDEN_AI_NAME, GOLDEN_AI_AVATAR, 40),
       el("div", { style: { flex: 1, minWidth: 0 } }, [
         el("div", { class: "row-wrap", style: { gap: "6px", alignItems: "center" } }, [
-          el("span", { class: "badge badge-gold", text: `AI · ${aiSlip.date || "TODAY"}` }),
+          el("span", { class: "badge badge-gold", text: isYesterday ? "Yesterday's AI Slip" : `AI · ${aiSlip.date || todayKey}` }),
           el("span", { class: statusBadgeClass, text: st })
         ]),
-        el("h3", { class: "card-title gold", style: { margin: "5px 0 0" }, text: "GOLDEN AI SLIP OF THE DAY 🤖" })
+        el("h3", { class: "card-title gold", style: { margin: "5px 0 0" }, text: isYesterday ? "YESTERDAY'S AI SLIP 🤖" : "GOLDEN AI SLIP OF THE DAY 🤖" })
       ]),
       el("div", { style: { textAlign: "right" } }, [
         el("div", { class: "gold", style: { fontSize: "19px", fontWeight: "900" }, text: `${fmtOdds(aiSlip.totalOdds)}x` }),
-        el("div", { class: "sub", style: { fontSize: "11px" }, text: `${aiSlip.confidence || 0}% conf` })
+        el("div", { class: "sub", style: { fontSize: "11px" }, text: aiSlip.confidence ? `${aiSlip.confidence}% conf` : `${legItems.length} legs` })
       ])
     ])
   );
 
-  aiSlip.matches.forEach((leg) => {
+  legItems.forEach((leg) => {
+    const legOdds = Number(leg.odd || leg.odds) || 1.5;
     const legRes = String(leg.result || "pending").toUpperCase();
     const resBadge =
       legRes === "WON"
@@ -393,16 +416,16 @@ export function renderGoldenAiSlipCard(aiSlip, state, actions) {
           ? el("span", { class: "badge badge-red", text: `LOST${leg.finalScore ? ` (${leg.finalScore})` : ""}` })
           : el("span", { class: "badge badge-muted", text: leg.kickoffEat || "PENDING" });
 
-    const confPct = Math.min(98, Math.max(40, Number(leg.confidence) || 75));
+    const confPct = Math.min(98, Math.max(40, Number(leg.confidence) || 78));
     card.appendChild(
       el("div", { class: "sub-item", style: { marginTop: "8px" } }, [
         el("div", { class: "row", style: { gap: "8px", alignItems: "flex-start" } }, [
           el("div", { style: { flex: 1, minWidth: 0 } }, [
-            el("strong", { style: { fontSize: "13px", display: "block" }, text: leg.match || "Fixture" }),
+            el("strong", { style: { fontSize: "13px", display: "block" }, text: leg.match || `${leg.home || ""} vs ${leg.away || ""}`.trim() || "Fixture" }),
             el("div", { class: "sub", style: { fontSize: "11px" }, text: `${leg.league ? leg.league + " · " : ""}${leg.pick || ""}` })
           ]),
           el("div", { style: { textAlign: "right" } }, [
-            el("span", { class: "gold", style: { fontSize: "14px", fontWeight: "900", display: "block" }, text: fmtOdds(leg.odds) }),
+            el("span", { class: "gold", style: { fontSize: "14px", fontWeight: "900", display: "block" }, text: fmtOdds(legOdds) }),
             resBadge
           ])
         ]),
@@ -419,23 +442,40 @@ export function renderGoldenAiSlipCard(aiSlip, state, actions) {
   });
 
   const shareText =
-    `GOLDEN AI SLIP OF THE DAY 🤖 (${aiSlip.date || ""})\n` +
-    aiSlip.matches.map((l, i) => `${i + 1}. ${l.match} — ${l.pick} @ ${fmtOdds(l.odds)} (${l.confidence}%)`).join("\n") +
-    `\nTotal Odds: ${fmtOdds(aiSlip.totalOdds)}x | Avg Confidence: ${aiSlip.confidence}%`;
+    `GOLDEN AI SLIP OF THE DAY 🤖 (${aiSlip.date || todayKey})\n` +
+    legItems.map((l, i) => `${i + 1}. ${l.match} — ${l.pick} @ ${fmtOdds(l.odd || l.odds)}`).join("\n") +
+    `\nTotal Odds: ${fmtOdds(aiSlip.totalOdds)}x`;
 
   card.appendChild(
     el("div", { class: "row-wrap", style: { marginTop: "10px", gap: "8px" } }, [
       el("button", {
-        class: "btn btn-gold btn-sm",
-        text: "AI Profile & Stats",
-        onClick: () => actions.openAiProfile && actions.openAiProfile()
+        type: "button",
+        class: "btn btn-outline btn-sm",
+        text: "Refresh",
+        onClick: () => actions.refreshAiSlip && actions.refreshAiSlip()
       }),
+      admin
+        ? el("button", {
+            type: "button",
+            class: "btn btn-gold btn-sm",
+            text: "Regenerate AI Slip",
+            onClick: () => actions.regenerateAiSlip && actions.regenerateAiSlip()
+          })
+        : null,
       el("button", {
+        type: "button",
         class: "btn btn-outline btn-sm",
         text: "Copy Slip",
         onClick: () => copyText(shareText, "Golden AI slip copied.")
       }),
       el("button", {
+        type: "button",
+        class: "btn btn-outline btn-sm",
+        text: "AI Stats",
+        onClick: () => actions.openAiProfile && actions.openAiProfile()
+      }),
+      el("button", {
+        type: "button",
         class: "btn btn-outline btn-sm",
         text: "WhatsApp",
         onClick: () => openExternal("https://wa.me/?text=" + encodeURIComponent(shareText))
@@ -496,8 +536,9 @@ export function renderHome(container, state, actions) {
   // Live Scores Hub with Top Tabs + League Filter + Logo Match Cards
   container.appendChild(renderHomeLiveScoresSection(state, actions));
 
-  // Always show BOTH [ADMIN SLIP OF DAY] and [GOLDEN AI SLIP 🤖] clearly on Home
-  const sotd = state.publicSlips.find((s) => s.isSlipOfDay) || state.publicSlips[0];
+  // Always show BOTH boxes: Top = ADMIN SLIP, Below = GOLDEN AI SLIP (via live onSnapshot dailySlips)
+  const adminDaily = state.dailyAdminSlip || null;
+  const sotd = !adminDaily ? (state.publicSlips.find((s) => s.isSlipOfDay) || null) : null;
   container.appendChild(
     el("div", { class: "slip-switch-tabs" }, [
       el("div", { class: "slip-switch-btn active", style: { display: "flex", alignItems: "center", justifyContent: "center" }, text: "ADMIN SLIP OF DAY" }),
@@ -505,22 +546,68 @@ export function renderHome(container, state, actions) {
     ])
   );
 
-  // Admin Slip of the Day (kept separate — never replaced by AI)
-  if (sotd) {
+  // Admin Slip of the Day (Top — live from dailySlips/{today}_admin)
+  if (adminDaily && Array.isArray(adminDaily.legs) && adminDaily.legs.length > 0) {
+    const aStatus = String(adminDaily.status || "pending").toUpperCase();
+    const adminCard = el("div", { class: "card card-gold", id: "admin-slip-of-day-card" }, [
+      el("div", { class: "row", style: { alignItems: "center", justifyContent: "space-between", gap: "8px" } }, [
+        el("div", { style: { flex: 1, minWidth: 0 } }, [
+          el("div", { class: "row-wrap", style: { gap: "6px", alignItems: "center" } }, [
+            el("span", { class: "badge badge-gold", text: `ADMIN · ${adminDaily.date || currentAiSlipDateKey()}` }),
+            el("span", { class: badgeClass(aStatus), text: aStatus })
+          ]),
+          el("h3", { class: "card-title gold", style: { margin: "5px 0 0" }, text: adminDaily.title || "ADMIN SLIP OF THE DAY" }),
+          el("div", { class: "sub", style: { fontSize: "11px" }, text: `Posted by ${adminDaily.tipsterName || "Admin"}` })
+        ]),
+        el("div", { style: { textAlign: "right" } }, [
+          el("div", { class: "gold", style: { fontSize: "19px", fontWeight: "900" }, text: `${fmtOdds(adminDaily.totalOdds)}x` }),
+          el("div", { class: "sub", style: { fontSize: "11px" }, text: `${adminDaily.legs.length} leg${adminDaily.legs.length === 1 ? "" : "s"}` })
+        ])
+      ])
+    ]);
+    adminDaily.legs.forEach((l) => {
+      adminCard.appendChild(
+        el("div", { class: "sub-item row", style: { marginTop: "8px", justifyContent: "space-between", alignItems: "center", gap: "8px" } }, [
+          el("div", { style: { flex: 1, minWidth: 0 } }, [
+            el("strong", { style: { fontSize: "13px", display: "block" }, text: l.match || `${l.home || ""} vs ${l.away || ""}`.trim() }),
+            el("div", { class: "sub", style: { fontSize: "11px" }, text: `${l.league ? l.league + " · " : ""}${l.pick || l.selection || ""}` })
+          ]),
+          el("span", { class: "gold", style: { fontSize: "14px", fontWeight: "900" }, text: fmtOdds(l.odd || l.odds) })
+        ])
+      );
+    });
+    if (adminDaily.bookingCode) {
+      adminCard.appendChild(
+        el("div", { class: "row-wrap", style: { marginTop: "10px", gap: "8px" } }, [
+          el("span", { class: "badge badge-green", text: `Code: ${adminDaily.bookingCode}` }),
+          el("button", {
+            type: "button",
+            class: "btn btn-outline btn-sm",
+            text: "Copy Code",
+            onClick: () => copyText(adminDaily.bookingCode, "Booking code copied!")
+          })
+        ])
+      );
+    }
+    container.appendChild(adminCard);
+  } else if (sotd) {
     container.appendChild(renderSlipCard(sotd, state, actions, true));
   } else {
     container.appendChild(
-      el("div", { class: "card card-gold" }, [
+      el("div", { class: "card card-gold", id: "admin-slip-of-day-card" }, [
         el("div", { class: "row", style: { alignItems: "center", justifyContent: "space-between" } }, [
           el("h3", { class: "card-title gold", style: { margin: 0 }, text: "ADMIN SLIP OF THE DAY" }),
           el("span", { class: "badge badge-gold", text: "ADMIN" })
         ]),
-        el("p", { class: "sub", style: { marginTop: "6px" }, text: "No Admin Slip published yet today. Check back shortly or post one via + Compose." })
+        el("p", { class: "sub", style: { marginTop: "6px" }, text: isAdminUser(state) ? "You are Admin — tap + Compose Slip and toggle \"Publish as Admin Slip of Day\"." : "Admin pick coming soon! Check Golden AI Slip below." }),
+        isAdminUser(state)
+          ? el("button", { type: "button", class: "btn btn-gold btn-sm", style: { marginTop: "8px" }, text: "+ Publish Admin Slip", onClick: () => actions.go("/compose") })
+          : null
       ])
     );
   }
 
-  // Golden AI Slip of the Day (always visible below Admin Slip)
+  // Golden AI Slip of the Day (Below — always rendered independently)
   container.appendChild(renderGoldenAiSlipCard(state.aiSlip, state, actions));
 
   // Search & Filter Pills
@@ -2713,7 +2800,7 @@ export function renderCompose(container, state, actions) {
     return;
   }
 
-  const isAdmin = ADMIN_EMAILS.has(String(state.user.email || "").toLowerCase()) && state.user.emailVerified;
+  const isAdmin = isAdminUser(state);
   container.appendChild(
     el("div", { class: "card card-gold" }, [
       el("h2", { class: "section-title", text: "Compose & Publish Slip" }),
@@ -2728,9 +2815,9 @@ export function renderCompose(container, state, actions) {
       ]),
       el("input", { class: "input", placeholder: "SportyBet TZ booking code (optional)", id: "comp-code-sb" }),
       isAdmin
-        ? el("label", { class: "row-wrap sub", style: { marginBottom: "10px" } }, [
+        ? el("label", { class: "row-wrap sub", style: { marginBottom: "10px", padding: "8px 10px", border: "1px solid var(--gold)", borderRadius: "10px", color: "var(--gold)", fontWeight: "700" } }, [
             el("input", { type: "checkbox", id: "comp-sotd" }),
-            "Mark as Slip of the Day"
+            "Publish as Admin Slip of Day"
           ])
         : null,
       el("button", {
@@ -2755,12 +2842,91 @@ export function renderCompose(container, state, actions) {
 }
 
 export function renderAdminSystem(container, state, actions) {
-  const isAdmin = state.user && state.user.emailVerified && ADMIN_EMAILS.has(String(state.user.email || "").toLowerCase());
+  const isAdmin = isAdminUser(state);
   if (!isAdmin) {
-    container.appendChild(el("div", { class: "card" }, [el("h2", { class: "card-title red", text: "Access Restricted" }), el("p", { class: "sub", text: "Founder account required." })]));
+    container.appendChild(
+      el("div", { class: "card card-gold", style: { textAlign: "center", padding: "24px 16px" } }, [
+        el("h2", { class: "card-title red", text: "You are not admin." }),
+        el("p", { class: "sub", style: { marginBottom: "14px" }, text: "You are not admin. Contact @goldenodds" }),
+        state.user?.email ? el("div", { class: "sub", style: { fontSize: "12px", marginBottom: "12px" }, text: `Signed in as: ${state.user.email}` }) : null,
+        el("button", {
+          type: "button",
+          class: "btn btn-gold",
+          style: { minHeight: "46px" },
+          text: state.adminRequestSent ? "Request Sent ✅" : "Request Admin",
+          disabled: Boolean(state.adminRequestSent),
+          onClick: () => actions.requestAdminAccess && actions.requestAdminAccess()
+        })
+      ])
+    );
     return;
   }
+
   const m = state.systemMetrics || {};
+  const myEmail = state.user?.email || state.profile?.email || "No email on file";
+
+  // Admin Identity & Quick Controls
+  container.appendChild(
+    el("div", { class: "card card-gold" }, [
+      el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap" } }, [
+        el("div", {}, [
+          el("span", { class: "badge badge-green", text: "You are ADMIN ✅" }),
+          el("h2", { class: "section-title", style: { margin: "6px 0 2px" }, text: "Admin Panel" }),
+          el("div", { class: "sub", style: { fontSize: "12px" }, text: `Logged in: ${myEmail}` })
+        ]),
+        el("div", { class: "row-wrap", style: { gap: "6px" } }, [
+          el("button", { type: "button", class: "btn btn-gold btn-sm", text: "Regenerate AI Slip", onClick: () => actions.regenerateAiSlip && actions.regenerateAiSlip() }),
+          el("button", { type: "button", class: "btn btn-outline btn-sm", text: "+ Admin Slip", onClick: () => actions.go("/compose") })
+        ])
+      ])
+    ])
+  );
+
+  // Add Another Admin by Email
+  const emailInput = el("input", {
+    type: "email",
+    class: "input",
+    id: "admin-add-email-input",
+    placeholder: "friend@gmail.com"
+  });
+  const addAdminCard = el("div", { class: "card", style: { marginTop: "12px" } }, [
+    el("h3", { class: "card-title gold", style: { margin: "0 0 6px" }, text: "Add Admin by Email" }),
+    el("p", { class: "sub", style: { fontSize: "12px", margin: "0 0 8px" }, text: "Search profiles by email and grant Admin Panel & Admin Slip permissions (isAdmin = true)." }),
+    el("div", { class: "row", style: { gap: "6px" } }, [
+      emailInput,
+      el("button", {
+        type: "button",
+        class: "btn btn-gold btn-sm",
+        style: { minHeight: "44px", flexShrink: 0 },
+        text: "Make Admin",
+        onClick: () => {
+          const val = document.getElementById("admin-add-email-input")?.value || "";
+          actions.addAdminByEmail && actions.addAdminByEmail(val);
+        }
+      })
+    ])
+  ]);
+  const reqs = Array.isArray(state.adminRequests) ? state.adminRequests : [];
+  if (reqs.length > 0) {
+    addAdminCard.appendChild(el("div", { class: "sub", style: { fontWeight: "800", marginTop: "12px", fontSize: "12px" }, text: `Pending Admin Requests (${reqs.length})` }));
+    reqs.forEach((r) => {
+      addAdminCard.appendChild(
+        el("div", { class: "sub-item row", style: { marginTop: "6px", justifyContent: "space-between", alignItems: "center", gap: "8px" } }, [
+          el("div", { style: { minWidth: 0, flex: 1 } }, [
+            el("strong", { style: { fontSize: "13px", display: "block" }, text: r.username || "User" }),
+            el("div", { class: "sub", style: { fontSize: "11px" }, text: r.email || r.uid })
+          ]),
+          el("button", {
+            type: "button",
+            class: "btn btn-gold btn-sm",
+            text: "Approve",
+            onClick: () => actions.approveAdminRequest && actions.approveAdminRequest(r)
+          })
+        ])
+      );
+    });
+  }
+  container.appendChild(addAdminCard);
   container.appendChild(
     el("div", { class: "card card-gold" }, [
       el("div", { class: "row" }, [
@@ -3210,6 +3376,16 @@ export function renderAccount(container, state, actions) {
         el("button", { class: "btn btn-outline", style: { flex: 1 }, text: "My Slips", onClick: () => actions.go("/my-slips") }),
         el("button", { class: "btn btn-gold", style: { flex: 1 }, text: "Logout", onClick: actions.logout })
       ]),
+      isAdminUser(state)
+        ? el("button", {
+            type: "button",
+            class: "btn btn-gold",
+            id: "account-admin-panel-btn",
+            style: { width: "100%", marginTop: "10px", minHeight: "46px", fontWeight: "900" },
+            text: "Admin Panel ✅",
+            onClick: () => actions.go("/admin")
+          })
+        : null,
       el("div", { style: { marginTop: "12px", paddingTop: "12px", borderTop: "1px solid var(--border)" } }, [
         el("div", { class: "row", style: { alignItems: "center", justifyContent: "space-between", gap: "8px" } }, [
           el("span", { class: "sub", style: { fontSize: "12px" }, text: "Cloud Sync Diagnostics" }),
