@@ -247,7 +247,11 @@ class FirebaseService(private val context: Context) {
 
     companion object {
         const val PROJECT_ID = "com-aistudio-goldenodds-a18ed"
-        val FOUNDER_ADMIN_EMAILS = setOf("masaahr7@gmail.com")
+        val FOUNDER_ADMIN_EMAILS = setOf(
+            "masaahr7@gmail.com",
+            "ibrahimmkwela@gmail.com",
+            "nelson@gmail.com"
+        )
     }
 
     fun isCurrentUserAdmin(): Boolean {

@@ -81,7 +81,11 @@ export async function loadFirebaseConfig() {
 
 export const SLIP_PROXY_BASE_URL = "https://us-central1-com-aistudio-goldenodds-a18ed.cloudfunctions.net";
 export const SITE_ORIGIN = "https://goldenoddz.com";
-export const ADMIN_EMAILS = new Set(["masaahr7@gmail.com"]);
+export const ADMIN_EMAILS = new Set([
+  "masaahr7@gmail.com",
+  "ibrahimmkwela@gmail.com",
+  "nelson@gmail.com"
+]);
 export const GUEST_DAILY_LIMIT = 5;
 export const GENERIC_SLIP_ERROR = "Slip haijapatikana, check code";
 

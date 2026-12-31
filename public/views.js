@@ -600,7 +600,6 @@ function renderAdminTipTodayCard(adminToday, adminIsMissingToday, state, actions
   const st = String(adminToday.status || "pending").toUpperCase();
   const totalOdds = Number(adminToday.totalOdds) || legs.reduce((a, l) => a * (Number(l.odd || l.odds) || 1), 1);
   const confPct = Math.min(95, Math.max(55, Number(adminToday.confidence) || 78));
-  const stakeHint = adminToday.stakeSuggestion || suggestedStakeLabel(totalOdds);
   const adminName = adminToday.tipsterName || "Admin Tipster";
   const adminPhoto = adminToday.photoURL || "";
   const shareText =
@@ -633,18 +632,14 @@ function renderAdminTipTodayCard(adminToday, adminIsMissingToday, state, actions
   );
 
   card.appendChild(
-    el("div", { class: "tip-metrics-strip" }, [
+    el("div", { class: "tip-metrics-strip", style: { gridTemplateColumns: "repeat(2, minmax(0, 1fr))" } }, [
       el("div", {}, [
         el("div", { class: "tip-metric-label", text: "Total Odds" }),
         el("div", { class: "tip-metric-val is-odds", text: `${fmtOdds(totalOdds)}x` })
       ]),
-      el("div", { style: { textAlign: "center" } }, [
+      el("div", { style: { textAlign: "right" } }, [
         el("div", { class: "tip-metric-label", text: "Confidence" }),
         el("div", { class: "tip-metric-val", text: `${confPct}%` })
-      ]),
-      el("div", { style: { textAlign: "right" } }, [
-        el("div", { class: "tip-metric-label", text: "Stake Idea" }),
-        el("div", { class: "tip-metric-val", style: { fontSize: "13px", paddingTop: "5px" }, text: stakeHint })
       ])
     ])
   );
@@ -1628,69 +1623,31 @@ function renderMatchRow(m, state, actions, compact = false) {
   const box = el("div", { class: "sub-item" });
   const scoreTxt = m.homeScore !== null && m.awayScore !== null ? `${m.homeScore} - ${m.awayScore}` : m.kickoffEat;
   box.appendChild(
-    el("div", { class: "row" }, [
-      el("div", {}, [
-        el("div", { style: { fontSize: "13px", fontWeight: "800" }, text: `${m.homeName} vs ${m.awayName}` }),
-        el("div", { class: "sub", text: `${m.leagueName} · ${m.minute || m.kickoffEat}` })
+    el("div", { class: "row", style: { alignItems: "center", gap: "10px" } }, [
+      el("div", { style: { flex: 1, minWidth: 0 } }, [
+        el("div", { style: { fontSize: "13.5px", fontWeight: "800", color: "#FFFFFF" }, text: `${m.homeName} vs ${m.awayName}` }),
+        el("div", { class: "sub", style: { marginTop: "2px" }, text: `${m.leagueName} · ${m.minute || m.kickoffEat}` })
       ]),
-      el("div", { style: { textAlign: "right" } }, [
+      el("div", { style: { textAlign: "right", flexShrink: 0 } }, [
         el("span", { class: badgeClass(m.status), text: m.status === "LIVE" ? `LIVE ${m.minute}` : m.status }),
-        el("div", { class: "gold", style: { fontWeight: "900", fontSize: "13px", marginTop: "3px" }, text: scoreTxt })
+        el("div", { class: "gold", style: { fontWeight: "900", fontSize: "14px", marginTop: "4px" }, text: scoreTxt })
       ])
     ])
   );
 
-  const toggle = (market, selection, odds) =>
-    actions.toggleLeg({
-      id: `${m.fixtureId}_${market}_${selection}`.replace(/\s+/g, "_"),
-      fixtureId: m.fixtureId,
-      matchLabel: `${m.homeName} vs ${m.awayName}`,
-      league: m.leagueName,
-      market,
-      selection,
-      odds,
-      kickoff: m.kickoffEat
-    });
-  const isSel = (market, sel) => state.legs.some((l) => l.id === `${m.fixtureId}_${market}_${sel}`.replace(/\s+/g, "_"));
-
-  box.appendChild(
-    el("div", { class: "odds-grid" }, [
-      oddsBtn("1", m.odds.o1, isSel("1X2", "1"), () => toggle("1X2", "1", m.odds.o1)),
-      oddsBtn("X", m.odds.ox, isSel("1X2", "X"), () => toggle("1X2", "X", m.odds.ox)),
-      oddsBtn("2", m.odds.o2, isSel("1X2", "2"), () => toggle("1X2", "2", m.odds.o2))
-    ])
-  );
-
-  if (!compact) {
+  if (!m.isManualTanzania) {
     box.appendChild(
-      el("div", { class: "odds-grid-2" }, [
-        oddsBtn("Over 2.5", m.odds.over25, isSel("O/U 2.5", "Over 2.5"), () => toggle("O/U 2.5", "Over 2.5", m.odds.over25)),
-        oddsBtn("Under 2.5", m.odds.under25, isSel("O/U 2.5", "Under 2.5"), () => toggle("O/U 2.5", "Under 2.5", m.odds.under25)),
-        oddsBtn("BTTS Yes", m.odds.bttsYes, isSel("BTTS", "Yes"), () => toggle("BTTS", "Yes", m.odds.bttsYes)),
-        oddsBtn("BTTS No", m.odds.bttsNo, isSel("BTTS", "No"), () => toggle("BTTS", "No", m.odds.bttsNo))
+      el("div", { class: "row", style: { marginTop: "8px", justifyContent: "flex-end", alignItems: "center" } }, [
+        el("button", {
+          type: "button",
+          class: "btn btn-outline btn-sm",
+          style: compact
+            ? { width: "100%", minHeight: "36px", fontSize: "11px" }
+            : { minHeight: "36px", padding: "0 12px", fontSize: "11.5px" },
+          text: m.status === "UPCOMING" ? "Match Info" : "Match Stats",
+          onClick: () => actions.openMatchStats(m)
+        })
       ])
-    );
-    box.appendChild(
-      el("div", { class: "row", style: { marginTop: "6px", alignItems: "center" } }, [
-        el("div", { class: "sub", style: { fontSize: "10px" }, text: m.odds?.isRealOdds ? `Live Odds - ${m.odds.bookmaker || "Bet365"} · Odds by ${m.odds.bookmaker || "Bet365"} via API-Football` : "Estimated Odds - Based on Form · Check bookmaker before betting" }),
-        !m.isManualTanzania
-          ? el("button", {
-              class: "btn btn-outline btn-sm",
-              style: { minHeight: "34px", padding: "0 10px", fontSize: "11px" },
-              text: m.status === "UPCOMING" ? "Match Info" : "Match Stats",
-              onClick: () => actions.openMatchStats(m)
-            })
-          : null
-      ])
-    );
-  } else if (!m.isManualTanzania && (m.status === "LIVE" || m.status === "HT" || m.status === "FT")) {
-    box.appendChild(
-      el("button", {
-        class: "btn btn-outline btn-sm",
-        style: { marginTop: "6px", width: "100%", minHeight: "36px", fontSize: "11px" },
-        text: "View Match Stats",
-        onClick: () => actions.openMatchStats(m)
-      })
     );
   }
   return box;
@@ -3897,8 +3854,8 @@ export function renderCompose(container, state, actions) {
   if (!state.user) {
     container.appendChild(
       el("div", { class: "card card-gold" }, [
-        el("h2", { class: "section-title", text: "Compose Slip" }),
-        el("p", { class: "sub", text: "Sign in to publish slips directly to both Web and Android feeds." }),
+        el("h2", { class: "section-title", text: "Publish Slip" }),
+        el("p", { class: "sub", text: "Sign in to paste a SportyBet or bookie booking code and publish directly to Web and Android." }),
         el("button", { class: "btn btn-gold", style: { marginTop: "10px" }, text: "Sign In", onClick: () => actions.go("/account") })
       ])
     );
@@ -3906,80 +3863,140 @@ export function renderCompose(container, state, actions) {
   }
 
   const isAdmin = isAdminUser(state);
-  const composeLegs = Array.isArray(state.composeDraftLegs) && state.composeDraftLegs.length > 0
-    ? state.composeDraftLegs
-    : [{ home: "", away: "", league: "", market: "1X2", pick: "", odds: "1.95" }];
-  const legsWrap = el("div", { style: { display: "flex", flexDirection: "column", gap: "8px", marginBottom: "10px" } });
-  composeLegs.forEach((leg, idx) => {
-    legsWrap.appendChild(
-      el("div", { class: "sub-item", style: { padding: "8px" } }, [
-        el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", marginBottom: "6px" } }, [
-          el("span", { class: "sub", style: { fontWeight: "800", fontSize: "11.5px" }, text: `Leg ${idx + 1}` }),
-          composeLegs.length > 1
-            ? el("button", {
-                type: "button",
-                class: "btn btn-outline btn-sm",
-                style: { fontSize: "10.5px", padding: "2px 8px" },
-                text: "Remove",
-                onClick: () => actions.removeComposeLeg && actions.removeComposeLeg(idx)
-              })
-            : null
-        ]),
-        el("input", { class: "input", placeholder: "Home team", id: `comp-home-${idx}`, value: leg.home || "", onInput: (e) => actions.updateComposeLeg && actions.updateComposeLeg(idx, "home", e.target.value) }),
-        el("input", { class: "input", placeholder: "Away team", id: `comp-away-${idx}`, value: leg.away || "", onInput: (e) => actions.updateComposeLeg && actions.updateComposeLeg(idx, "away", e.target.value) }),
-        el("input", { class: "input", placeholder: "League e.g. Premier League", id: `comp-league-${idx}`, value: leg.league || "", onInput: (e) => actions.updateComposeLeg && actions.updateComposeLeg(idx, "league", e.target.value) }),
-        el("div", { class: "row" }, [
-          el("input", { class: "input", placeholder: "Market", id: `comp-market-${idx}`, value: leg.market || "1X2", onInput: (e) => actions.updateComposeLeg && actions.updateComposeLeg(idx, "market", e.target.value) }),
-          el("input", { class: "input", placeholder: "Pick e.g. Over 1.5", id: `comp-pick-${idx}`, value: leg.pick || "", onInput: (e) => actions.updateComposeLeg && actions.updateComposeLeg(idx, "pick", e.target.value) }),
-          el("input", { class: "input", type: "number", step: "0.01", placeholder: "Odds", id: `comp-odds-${idx}`, value: leg.odds || "1.50", onInput: (e) => actions.updateComposeLeg && actions.updateComposeLeg(idx, "odds", e.target.value) })
-        ])
-      ])
+  const selectedBookie = state.composePasteBookie || "SportyBet TZ";
+  const loadedSlip = state.composeLoadedSlip || null;
+  const loadedLegs = Array.isArray(loadedSlip?.legs) ? loadedSlip.legs : [];
+  const extractedCode = String(state.composeExtractedCode || state.composeCodeSb || loadedSlip?.sourceCode || "").trim().toUpperCase();
+  const extractedBookieShort = state.composeExtractedBookie || loadedSlip?.sourceBookie || selectedBookie;
+  const totalOdds = Number(loadedSlip?.totalOdds) ||
+    (loadedLegs.length > 0 ? loadedLegs.reduce((acc, l) => acc * Math.max(1.01, Number(l.odds || l.odd) || 1), 1) : 0);
+
+  const bookiePills = el("div", { class: "pill-row", style: { marginBottom: "10px" } });
+  BOOKIES.forEach((b) => {
+    const active = selectedBookie === b.name || selectedBookie === b.short;
+    bookiePills.appendChild(
+      el("button", {
+        type: "button",
+        class: `pill ${active ? "active" : ""}`,
+        text: b.short,
+        onClick: () => actions.setComposePasteBookie && actions.setComposePasteBookie(b.name)
+      })
     );
   });
 
-  const combinedOdds = composeLegs.reduce((acc, l) => acc * Math.max(1.01, Number(l.odds) || 1), 1);
-  container.appendChild(
-    el("div", { class: "card card-gold" }, [
-      el("h2", { class: "section-title", text: "Compose & Publish Slip" }),
-      el("input", { class: "input", placeholder: "Slip title e.g. Admin Best 3-Fold", id: "comp-title", value: state.composeTitle || "", onInput: (e) => actions.setComposeField && actions.setComposeField("composeTitle", e.target.value) }),
-      legsWrap,
-      el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", marginBottom: "10px" } }, [
+  const codePreview = extractedCode
+    ? el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", padding: "10px 12px", borderRadius: "10px", border: "1px solid rgba(34,197,94,0.45)", background: "rgba(34,197,94,0.08)", marginBottom: "10px", gap: "8px" } }, [
+        el("div", { style: { minWidth: 0 } }, [
+          el("div", { class: "sub", style: { fontSize: "11px", color: "#86EFAC", fontWeight: "700" }, text: `Booking Code Ready · ${extractedBookieShort}` }),
+          el("strong", { style: { fontSize: "16px", color: "#FFFFFF", letterSpacing: "0.06em" }, text: extractedCode })
+        ]),
         el("button", {
           type: "button",
           class: "btn btn-outline btn-sm",
-          text: "+ Add Leg",
-          onClick: () => actions.addComposeLeg && actions.addComposeLeg()
-        }),
-        el("span", { class: "gold", style: { fontWeight: "900", fontSize: "13px" }, text: `Total Odds: ${fmtOdds(combinedOdds)}x` })
+          style: { minHeight: "34px", padding: "0 10px", fontSize: "11px" },
+          text: "Clear",
+          onClick: () => actions.clearComposeSlip && actions.clearComposeSlip()
+        })
+      ])
+    : null;
+
+  const loadedPreview = loadedLegs.length > 0
+    ? el("div", { class: "sub-item", style: { padding: "12px", marginBottom: "12px", borderColor: "rgba(255,193,7,0.35)" } }, [
+        el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", marginBottom: "8px" } }, [
+          el("span", { style: { fontWeight: "800", fontSize: "13px", color: "#FFFFFF" }, text: `${loadedLegs.length} Match${loadedLegs.length === 1 ? "" : "es"} Loaded` }),
+          el("span", { class: "gold", style: { fontWeight: "900", fontSize: "15px" }, text: `${fmtOdds(totalOdds)}x` })
+        ]),
+        el("div", { style: { display: "flex", flexDirection: "column", gap: "6px" } },
+          loadedLegs.map((l) => {
+            const matchName = l.match || l.matchLabel || `${l.home || ""} vs ${l.away || ""}`.trim() || "Fixture";
+            return el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "flex-start", gap: "8px", paddingTop: "6px", borderTop: "1px solid rgba(255,255,255,0.06)" } }, [
+              el("div", { style: { flex: 1, minWidth: 0 } }, [
+                el("div", { style: { fontSize: "12.5px", fontWeight: "700", color: "#FFFFFF" }, text: matchName }),
+                el("div", { class: "sub", style: { fontSize: "11px", marginTop: "2px" }, text: `${l.market || "1X2"} · ${l.pick || l.selection || ""}` })
+              ]),
+              el("span", { class: "gold", style: { fontWeight: "800", fontSize: "12.5px", flexShrink: 0 }, text: fmtOdds(l.odds || l.odd) })
+            ]);
+          })
+        )
+      ])
+    : null;
+
+  container.appendChild(
+    el("div", { class: "card card-gold" }, [
+      el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "8px", marginBottom: "6px" } }, [
+        el("h2", { class: "section-title", style: { margin: 0 }, text: isAdmin ? "Publish Slip" : "Share Tipster Slip" }),
+        el("span", { class: "badge badge-gold", text: "Code Only" })
       ]),
-      el("input", { class: "input", placeholder: "SportyBet TZ booking code (optional)", id: "comp-code-sb", value: state.composeCodeSb || "", onInput: (e) => actions.setComposeField && actions.setComposeField("composeCodeSb", e.target.value) }),
+      el("p", { class: "sub", style: { marginBottom: "12px" }, text: "Paste a SportyBet or supported bookie booking code, share link, or ticket message. Manual match entry is disabled so every published slip is backed by a real booking code." }),
+      bookiePills,
+      el("textarea", {
+        class: "textarea",
+        id: "comp-paste-raw",
+        rows: 3,
+        placeholder: "Paste SportyBet code or link here (e.g. B7K92X or sportybet.com/tz/...)",
+        value: state.composePasteRaw || "",
+        onInput: (e) => actions.setComposePasteRaw && actions.setComposePasteRaw(e.target.value)
+      }),
+      el("div", { class: "row", style: { gap: "8px", marginTop: "8px", marginBottom: "12px" } }, [
+        el("button", {
+          type: "button",
+          class: "btn btn-outline btn-sm",
+          style: { flex: 1 },
+          text: "Paste Clipboard",
+          onClick: () => actions.pasteComposeFromClipboard && actions.pasteComposeFromClipboard()
+        }),
+        el("button", {
+          type: "button",
+          class: "btn btn-gold btn-sm",
+          style: { flex: 1 },
+          disabled: Boolean(state.composeLoading),
+          text: state.composeLoading ? "Loading..." : "Load Slip",
+          onClick: () => actions.loadComposeSlip && actions.loadComposeSlip(false)
+        })
+      ]),
+      state.composeError
+        ? el("div", { class: "sub-item", style: { borderColor: "rgba(255,193,7,0.4)", background: "rgba(255,193,7,0.08)", padding: "10px 12px", marginBottom: "10px" } }, [
+            el("div", { style: { fontSize: "12px", color: "#FDE68A", fontWeight: "600" }, text: state.composeError })
+          ])
+        : null,
+      codePreview,
+      loadedPreview,
+      el("input", {
+        class: "input",
+        placeholder: "Slip title (optional, e.g. Evening Safe 3-Fold)",
+        id: "comp-title",
+        value: state.composeTitle || "",
+        onInput: (e) => actions.setComposeField && actions.setComposeField("composeTitle", e.target.value)
+      }),
       isAdmin
-        ? el("label", { class: "row-wrap sub", style: { marginBottom: "10px", padding: "8px 10px", border: "1px solid var(--gold)", borderRadius: "10px", color: "var(--gold)", fontWeight: "700" } }, [
-            el("input", { type: "checkbox", id: "comp-sotd", checked: Boolean(state.composeIsSotd), onChange: (e) => actions.setComposeField && actions.setComposeField("composeIsSotd", e.target.checked) }),
-            "Publish as Admin Slip of Day (saved permanently in history)"
+        ? el("label", { class: "row-wrap sub", style: { marginBottom: "12px", padding: "10px 12px", border: "1px solid var(--gold)", borderRadius: "10px", color: "var(--gold)", fontWeight: "700", cursor: "pointer" } }, [
+            el("input", {
+              type: "checkbox",
+              id: "comp-sotd",
+              checked: Boolean(state.composeIsSotd),
+              onChange: (e) => actions.setComposeField && actions.setComposeField("composeIsSotd", e.target.checked)
+            }),
+            "Publish as Admin Slip of Day (uncheck to post as normal tipster)"
           ])
         : null,
       el("button", {
+        type: "button",
         class: "btn btn-gold",
-        text: "Publish Slip to Android & Web",
+        style: { width: "100%" },
+        disabled: Boolean(state.composeLoading),
+        text: isAdmin && state.composeIsSotd ? "Publish Admin Slip of Day" : "Publish Slip",
         onClick: () => {
-          const title = (document.getElementById("comp-title")?.value || state.composeTitle || "").trim() || "GOLDENODDS Slip";
-          const codeSb = (document.getElementById("comp-code-sb")?.value || state.composeCodeSb || "").trim().toUpperCase();
-          const isSotd = Boolean(document.getElementById("comp-sotd")?.checked);
-          const validLegs = composeLegs
-            .map((l, idx) => ({
-              home: (document.getElementById(`comp-home-${idx}`)?.value ?? l.home ?? "").trim(),
-              away: (document.getElementById(`comp-away-${idx}`)?.value ?? l.away ?? "").trim(),
-              league: (document.getElementById(`comp-league-${idx}`)?.value ?? l.league ?? "").trim() || "Football",
-              market: (document.getElementById(`comp-market-${idx}`)?.value ?? l.market ?? "").trim() || "1X2",
-              pick: (document.getElementById(`comp-pick-${idx}`)?.value ?? l.pick ?? "").trim() || "1",
-              odds: Math.max(1.01, Number(document.getElementById(`comp-odds-${idx}`)?.value ?? l.odds) || 1.5)
-            }))
-            .filter((l) => l.home && l.away);
-          if (validLegs.length === 0) return showToast("Enter both home and away teams.");
-          const first = validLegs[0];
-          const totalOdds = Number(validLegs.reduce((acc, l) => acc * l.odds, 1).toFixed(2));
-          actions.publishSlip({ title, home: first.home, away: first.away, league: first.league, market: first.market, pick: first.pick, odds: totalOdds, legs: validLegs, codeSb, isSotd });
+          const title = (document.getElementById("comp-title")?.value || state.composeTitle || "").trim();
+          const isSotd = isAdmin && Boolean(document.getElementById("comp-sotd")?.checked ?? state.composeIsSotd);
+          actions.publishSlip({
+            title,
+            codeSb: extractedCode,
+            bookieKey: loadedSlip?.sourceBookieKey || "",
+            bookieShort: extractedBookieShort,
+            legs: loadedLegs,
+            totalOdds,
+            isSotd
+          });
         }
       })
     ])

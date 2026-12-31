@@ -8,7 +8,11 @@ const db = admin.firestore();
 
 const SLIP_SERVICE_BASE_URL = defineSecret("SLIP_SERVICE_BASE_URL");
 const SLIP_SERVICE_API_KEY = defineSecret("SLIP_SERVICE_API_KEY");
-const ADMIN_EMAILS = new Set(["masaahr7@gmail.com"]);
+const ADMIN_EMAILS = new Set([
+  "masaahr7@gmail.com",
+  "ibrahimmkwela@gmail.com",
+  "nelson@gmail.com"
+]);
 
 const GENERIC_NOT_FOUND = "Slip haijapatikana, check code";
 

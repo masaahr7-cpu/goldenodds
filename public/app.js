@@ -1283,7 +1283,7 @@ const state = {
   publicSlips: [],
   publicSlipsLoading: true,
   lastSyncAt: 0,
-  appVersion: "goldenodds-web-v22",
+  appVersion: "goldenodds-web-v23",
   archiveExpanded: false,
   historyTab: "all",
   historyStatusFilter: "all",
@@ -1395,7 +1395,13 @@ const state = {
   composeTitle: "",
   composeCodeSb: "",
   composeIsSotd: false,
-  composeDraftLegs: [{ home: "", away: "", league: "", market: "1X2", pick: "", odds: "1.95" }],
+  composePasteRaw: "",
+  composePasteBookie: "SportyBet TZ",
+  composeExtractedCode: "",
+  composeExtractedBookie: "",
+  composeLoadedSlip: null,
+  composeLoading: false,
+  composeError: "",
   wonSlips: [],
   wonSlipsLoading: true,
   showShareWonForm: false,
@@ -3972,23 +3978,102 @@ const actions = {
   },
   runStandaloneConvert,
 
-  async publishSlip({ title, home, away, league, market, pick, odds, legs, codeSb, isSotd }) {
+  async publishSlip({ title, codeSb, bookieKey, bookieShort, legs, totalOdds, isSotd }) {
     if (!state.user) return go("/account");
     const isAdmin = isCurrentUserAdmin();
     const tipsterName = state.profile?.name || state.user.displayName || "Tipster";
-    const normalizedLegs = (Array.isArray(legs) && legs.length > 0 ? legs : [{ home, away, league, market, pick, odds }]).map((l) => ({
-      match: `${l.home} vs ${l.away}`,
-      home: l.home,
-      away: l.away,
-      league: l.league || "Football",
-      market: l.market || "1X2",
-      pick: l.pick || l.selection || "1",
-      selection: l.pick || l.selection || "1",
-      odd: Math.max(1.01, Number(l.odds || l.odd) || 1.5),
-      odds: Math.max(1.01, Number(l.odds || l.odd) || 1.5),
-      result: "pending"
-    }));
-    const computedTotalOdds = Number(normalizedLegs.reduce((acc, l) => acc * l.odds, 1).toFixed(2));
+
+    // Strictly require a pasted SportyBet / supported bookie booking code — no manual entry
+    const rawPaste = String(state.composePasteRaw || "").trim();
+    const parsedFromRaw = rawPaste ? parseSlipInput(rawPaste, state.composePasteBookie || "SportyBet TZ") : null;
+    const loadedSlip = state.composeLoadedSlip;
+    const finalCode = String(
+      codeSb ||
+      state.composeExtractedCode ||
+      loadedSlip?.sourceCode ||
+      parsedFromRaw?.code ||
+      ""
+    ).trim().toUpperCase();
+
+    if (!finalCode || finalCode.length < 4) {
+      showToast("Paste a SportyBet or bookie booking code first.");
+      return;
+    }
+
+    const resolvedBookie =
+      findBookie(bookieKey || loadedSlip?.sourceBookieKey || parsedFromRaw?.bookie?.key || state.composePasteBookie || "SportyBet TZ") ||
+      findBookie(DEFAULT_BOOKIE) ||
+      BOOKIES[0];
+    const resolvedBookieKey = String(resolvedBookie?.key || "sportybet").toLowerCase();
+    const resolvedBookieShort = String(bookieShort || loadedSlip?.sourceBookie || resolvedBookie?.short || "SportyBet TZ");
+
+    const sourceLegs = Array.isArray(legs) && legs.length > 0
+      ? legs
+      : (Array.isArray(loadedSlip?.legs) && loadedSlip.legs.length > 0 ? loadedSlip.legs : []);
+
+    const normalizedLegs = sourceLegs.length > 0
+      ? sourceLegs.map((l) => {
+          const home = String(l.home || l.homeTeam || "").trim();
+          const away = String(l.away || l.awayTeam || "").trim();
+          const matchLabel = String(l.match || l.matchLabel || `${home} vs ${away}`.trim() || `${resolvedBookieShort} Pick`).trim();
+          const pickVal = String(l.pick || l.selection || "1").trim();
+          const oddVal = Math.max(1.01, Number(l.odd || l.odds) || 1.01);
+          return {
+            match: matchLabel,
+            home: home || matchLabel,
+            away: away || "",
+            league: String(l.league || resolvedBookieShort).trim(),
+            market: String(l.market || "1X2").trim(),
+            pick: pickVal,
+            selection: pickVal,
+            odd: oddVal,
+            odds: oddVal,
+            result: "pending"
+          };
+        })
+      : [
+          {
+            match: `${resolvedBookieShort} Slip ${finalCode}`,
+            home: `${resolvedBookieShort} Slip`,
+            away: finalCode,
+            league: resolvedBookieShort,
+            market: "Booking Code",
+            pick: `Load code ${finalCode}`,
+            selection: `Load code ${finalCode}`,
+            odd: 1.01,
+            odds: 1.01,
+            result: "pending"
+          }
+        ];
+
+    const computedTotalOdds = Number(
+      Math.max(
+        1.01,
+        Number(totalOdds) ||
+        Number(loadedSlip?.totalOdds) ||
+        normalizedLegs.reduce((acc, l) => acc * (Number(l.odds) || 1), 1)
+      ).toFixed(2)
+    );
+    const finalTitle = String(title || state.composeTitle || "").trim() || `${resolvedBookieShort} Slip · ${finalCode}`;
+    const bookingCodes = { [`${resolvedBookieKey}_code`]: finalCode };
+    if (resolvedBookieKey === "sportybet") {
+      bookingCodes.sportybet_code = finalCode;
+    }
+    const publishAsAdmin = isAdmin && Boolean(isSotd);
+
+    const resetComposeState = () => {
+      state.composeTitle = "";
+      state.composeCodeSb = "";
+      state.composeIsSotd = false;
+      state.composePasteRaw = "";
+      state.composePasteBookie = "SportyBet TZ";
+      state.composeExtractedCode = "";
+      state.composeExtractedBookie = "";
+      state.composeLoadedSlip = null;
+      state.composeLoading = false;
+      state.composeError = "";
+    };
+
     if (state.user.isLocal) {
       state.mySlips = [
         {
@@ -3996,12 +4081,14 @@ const actions = {
           userId: state.user.uid,
           tipsterId: state.user.uid,
           tipsterName,
-          title,
+          title: finalTitle,
           status: "PENDING",
           totalOdds: computedTotalOdds,
           legs: normalizedLegs,
-          bookingCodes: codeSb ? { sportybet_code: codeSb } : {},
-          bookmakerCode: codeSb || "",
+          bookingCodes,
+          bookingCode: finalCode,
+          bookmakerCode: finalCode,
+          bookie: resolvedBookieShort,
           createdAt: Date.now()
         },
         ...(state.mySlips || [])
@@ -4014,7 +4101,8 @@ const actions = {
         slips: 1,
         photoBase64: state.profilePhoto || ""
       });
-      logHistory("publish", `Saved "${title}"`, `${fmtOdds(computedTotalOdds)}x`);
+      logHistory("publish", `Saved "${finalTitle}"`, `${finalCode}`);
+      resetComposeState();
       showToast(
         res.ok
           ? `Slip published by ${tipsterName} (+10 pts globally)!`
@@ -4023,6 +4111,7 @@ const actions = {
       go("/my-slips");
       return;
     }
+
     // Optimistic UI: show published slip instantly while Firestore confirms
     const optNow = Date.now();
     const optSlipId = `opt_slip_${optNow}`;
@@ -4032,14 +4121,16 @@ const actions = {
       userId: state.user.uid,
       tipsterId: state.user.uid,
       tipsterName,
-      title,
+      title: finalTitle,
       status: "PENDING",
       totalOdds: computedTotalOdds,
-      isSlipOfDay: isAdmin ? Boolean(isSotd) : false,
+      isSlipOfDay: publishAsAdmin,
       isAi: false,
       approved: true,
       legs: normalizedLegs,
-      bookingCodes: codeSb ? { sportybet_code: codeSb } : {},
+      bookingCodes,
+      bookingCode: finalCode,
+      bookie: resolvedBookieShort,
       createdAt: optNow,
       _optimistic: true
     };
@@ -4051,10 +4142,13 @@ const actions = {
       type: "acca",
       matches: normalizedLegs,
       totalOdds: computedTotalOdds,
-      stake: Number(state.stakeTzs) || 0,
+      bookingCode: finalCode,
+      bookingCodes,
+      bookie: resolvedBookieShort,
+      stake: 0,
       wonAmount: 0,
       imageUrl: "",
-      caption: title,
+      caption: finalTitle,
       likes: [],
       createdAt: optNow,
       _optimistic: true
@@ -4063,17 +4157,19 @@ const actions = {
     state.communityPosts = [optimisticPost, ...(state.communityPosts || [])];
     try {
       const dateKey = currentAiSlipDateKey();
-      if (isAdmin && isSotd) {
+      if (publishAsAdmin) {
         const adminDocId = `${dateKey}_admin`;
         const adminPayload = {
           type: "admin",
           date: dateKey,
-          title: title || "Admin Slip of the Day",
+          title: finalTitle || "Admin Slip of the Day",
           tipsterName,
           uid: state.user.uid,
           legs: normalizedLegs,
-          totalOdds: Math.max(1.01, computedTotalOdds),
-          bookingCode: codeSb || "",
+          totalOdds: computedTotalOdds,
+          bookingCode: finalCode,
+          bookingCodes,
+          bookie: resolvedBookieShort,
           status: "pending",
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp()
@@ -4095,14 +4191,14 @@ const actions = {
         userId: state.user.uid,
         tipsterId: state.user.uid,
         tipsterName,
-        title,
+        title: finalTitle,
         status: "PENDING",
         totalOdds: computedTotalOdds,
-        isSlipOfDay: isAdmin ? Boolean(isSotd) : false,
+        isSlipOfDay: publishAsAdmin,
         isAi: false,
         approved: true,
         legs: normalizedLegs,
-        bookingCodes: codeSb ? { sportybet_code: codeSb } : {},
+        bookingCodes,
         createdAt: serverTimestamp()
       });
       await addDoc(collection(db, "communityPosts"), {
@@ -4112,27 +4208,27 @@ const actions = {
         type: "acca",
         matches: normalizedLegs,
         totalOdds: computedTotalOdds,
-        stake: Number(state.stakeTzs) || 0,
+        bookingCode: finalCode,
+        bookingCodes,
+        bookie: resolvedBookieShort,
+        stake: 0,
         wonAmount: 0,
         imageUrl: "",
-        caption: title,
+        caption: finalTitle,
         likes: [],
         createdAt: serverTimestamp()
       });
-      notifyOnlineFriends(`${tipsterName} published a new Acca ${fmtOdds(odds)}x`, title, "acca");
+      notifyOnlineFriends(`${tipsterName} published a new Slip ${finalCode}`, finalTitle, "acca");
       console.log("Firestore write success: slips & communityPosts (published)");
       markLiveSync();
-      logHistory("publish", `Published "${title}"`, `${fmtOdds(odds)}x`);
+      logHistory("publish", `Published "${finalTitle}"`, `${finalCode} · ${fmtOdds(computedTotalOdds)}x`);
       await syncUserProgressToFirestore({ addPoints: 10, addWins: 0, addSlips: 1 });
-      state.composeTitle = "";
-      state.composeCodeSb = "";
-      state.composeIsSotd = false;
-      state.composeDraftLegs = [{ home: "", away: "", league: "", market: "1X2", pick: "", odds: "1.95" }];
-      if (isAdmin && isSotd) {
+      resetComposeState();
+      if (publishAsAdmin) {
         showToast("Admin Slip of the Day published live!");
         go("/");
       } else {
-        showToast("Published to Community & Slips! (+10 pts)");
+        showToast("Slip published to Community & Tips! (+10 pts)");
         go("/community");
       }
     } catch (error) {
@@ -4934,25 +5030,119 @@ const actions = {
   setComposeField(field, val) {
     state[field] = val;
   },
-  addComposeLeg() {
-    const cur = Array.isArray(state.composeDraftLegs) ? [...state.composeDraftLegs] : [];
-    if (cur.length >= 15) return showToast("Max 15 legs per slip.");
-    cur.push({ home: "", away: "", league: "", market: "1X2", pick: "", odds: "1.50" });
-    state.composeDraftLegs = cur;
+  setComposePasteRaw(val) {
+    state.composePasteRaw = val;
+    const p = parseSlipInput(val, state.composePasteBookie || "SportyBet TZ");
+    if (p && p.code) {
+      state.composeExtractedCode = p.code;
+      state.composeExtractedBookie = p.bookie?.short || state.composePasteBookie || "SportyBet TZ";
+      state.composeCodeSb = p.code;
+      if (p.bookie?.name) state.composePasteBookie = p.bookie.name;
+      state.composeError = "";
+    } else if (!String(val || "").trim()) {
+      state.composeExtractedCode = "";
+      state.composeExtractedBookie = "";
+      state.composeCodeSb = "";
+      state.composeLoadedSlip = null;
+      state.composeError = "";
+    }
+  },
+  setComposePasteBookie(name) {
+    state.composePasteBookie = name;
+    const p = parseSlipInput(state.composePasteRaw || "", name);
+    if (p && p.code) {
+      state.composeExtractedCode = p.code;
+      state.composeExtractedBookie = p.bookie?.short || name;
+      state.composeCodeSb = p.code;
+    }
     render();
   },
-  removeComposeLeg(idx) {
-    const cur = Array.isArray(state.composeDraftLegs) ? [...state.composeDraftLegs] : [];
-    if (cur.length <= 1) return;
-    cur.splice(idx, 1);
-    state.composeDraftLegs = cur;
-    render();
+  async pasteComposeFromClipboard() {
+    try {
+      const txt = await navigator.clipboard.readText();
+      if (!txt || !txt.trim()) return showToast("Clipboard is empty.");
+      state.composePasteRaw = txt.trim();
+      const p = parseSlipInput(state.composePasteRaw, state.composePasteBookie || "SportyBet TZ");
+      if (p && p.code) {
+        state.composeExtractedCode = p.code;
+        state.composeExtractedBookie = p.bookie?.short || state.composePasteBookie;
+        state.composeCodeSb = p.code;
+        if (p.bookie?.name) state.composePasteBookie = p.bookie.name;
+        state.composeError = "";
+        render();
+        await actions.loadComposeSlip(false);
+        return;
+      }
+      render();
+      showToast("Pasted! Now tap Load Slip.");
+    } catch {
+      showToast("Long-press the box and tap Paste.");
+    }
   },
-  updateComposeLeg(idx, field, val) {
-    const cur = Array.isArray(state.composeDraftLegs) ? [...state.composeDraftLegs] : [];
-    if (!cur[idx]) return;
-    cur[idx] = { ...cur[idx], [field]: val };
-    state.composeDraftLegs = cur;
+  async loadComposeSlip(forceRefresh = false) {
+    const raw = String(state.composePasteRaw || "").trim();
+    const parsed = parseSlipInput(raw, state.composePasteBookie || "SportyBet TZ");
+    if (!parsed || !parsed.code) {
+      state.composeError = "Paste a valid SportyBet or bookie booking code / link first.";
+      render();
+      return;
+    }
+    state.composeExtractedCode = parsed.code;
+    state.composeExtractedBookie = parsed.bookie.short;
+    state.composePasteBookie = parsed.bookie.name;
+    state.composeCodeSb = parsed.code;
+    state.composeError = "";
+
+    if (!forceRefresh && parsed.bookie.key === "sportybet") {
+      const cached = getCachedSportyBetSlip(parsed.code);
+      if (cached && Array.isArray(cached.legs) && cached.legs.length > 0) {
+        state.composeLoadedSlip = enrichSlipWithLive(cached, state.liveMatches);
+        state.composeLoading = false;
+        showToast(`Loaded ${parsed.code} (${cached.legs.length} legs)`);
+        render();
+        return;
+      }
+    }
+
+    state.composeLoading = true;
+    render();
+    try {
+      const res = await viewSlipViaBackend({
+        db,
+        getDoc,
+        doc,
+        bookie: parsed.bookie,
+        code: parsed.code,
+        country: parsed.country,
+        forceRefresh
+      });
+      state.composeLoading = false;
+      if (!res || !res.ok || !res.slip) {
+        state.composeLoadedSlip = null;
+        state.composeError = `Auto-read unavailable for ${parsed.bookie.short} ${parsed.code} right now — you can still publish directly with booking code ${parsed.code}!`;
+        render();
+        return;
+      }
+      state.composeLoadedSlip = enrichSlipWithLive(res.slip, state.liveMatches);
+      state.composeError = "";
+      showToast(`Loaded ${parsed.bookie.short} ${parsed.code} (${(res.slip.legs || []).length} legs)`);
+      render();
+    } catch (err) {
+      state.composeLoading = false;
+      state.composeLoadedSlip = null;
+      state.composeError = `Could not auto-read ${parsed.code} right now — you can still publish directly with booking code ${parsed.code}!`;
+      render();
+    }
+  },
+  clearComposeSlip() {
+    state.composePasteRaw = "";
+    state.composeExtractedCode = "";
+    state.composeExtractedBookie = "";
+    state.composeCodeSb = "";
+    state.composeLoadedSlip = null;
+    state.composeLoading = false;
+    state.composeError = "";
+    render();
   },
   async setDailySlipStatus(slip, status) {
     const id = slip?.id || slip?.date || currentAiSlipDateKey();
@@ -5431,7 +5621,7 @@ function registerServiceWorker() {
     swReloading = true;
     window.location.reload();
   });
-  navigator.serviceWorker.register("/sw.js?v=goldenodds-web-v22").then((reg) => {
+  navigator.serviceWorker.register("/sw.js?v=goldenodds-web-v23").then((reg) => {
     if (reg.waiting && navigator.serviceWorker.controller) {
       showUpdateBanner(reg);
     }
