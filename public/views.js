@@ -379,6 +379,12 @@ function parseTimeMs(val) {
   return 0;
 }
 
+function isUserOnline(u) {
+  if (!u || u.isOnline === false) return false;
+  const ms = parseTimeMs(u.lastSeen) || parseTimeMs(u.lastActive) || parseTimeMs(u.updatedAt) || parseTimeMs(u.date);
+  return ms > 0 && (Date.now() - ms) < ONLINE_WINDOW_MS;
+}
+
 function formatRelativeSeen(ms) {
   if (!ms || ms <= 0) return "Joined";
   const diffSec = Math.max(0, Math.floor((Date.now() - ms) / 1000));
@@ -2957,10 +2963,99 @@ function formatMemberSinceDate(ms) {
   return `${day} ${months[d.getMonth()]} ${d.getFullYear()}`;
 }
 
+const DEMO_LEADERBOARD_USERS = [
+  { id: "demo_goldenking", username: "GoldenKing", name: "GoldenKing", points: 2480, weeklyPoints: 620, monthlyPoints: 1840, wins: 19, totalWins: 19, losses: 3, slips: 22, totalSlips: 22, winRate: 86.4, totalProfit: 485000, isDemo: true },
+  { id: "demo_mbeyaboy", username: "MbeyaBoy", name: "MbeyaBoy", points: 2140, weeklyPoints: 540, monthlyPoints: 1620, wins: 16, totalWins: 16, losses: 4, slips: 20, totalSlips: 20, winRate: 80.0, totalProfit: 372000, isDemo: true },
+  { id: "demo_surebettor", username: "SureBettor", name: "SureBettor", points: 1890, weeklyPoints: 490, monthlyPoints: 1410, wins: 14, totalWins: 14, losses: 4, slips: 18, totalSlips: 18, winRate: 77.8, totalProfit: 298000, isDemo: true },
+  { id: "demo_simbatipster", username: "SimbaTipster", name: "SimbaTipster", points: 1610, weeklyPoints: 410, monthlyPoints: 1200, wins: 12, totalWins: 12, losses: 4, slips: 16, totalSlips: 16, winRate: 75.0, totalProfit: 245000, isDemo: true },
+  { id: "demo_tzoddsmaster", username: "TzOddsMaster", name: "TzOddsMaster", points: 1420, weeklyPoints: 360, monthlyPoints: 1090, wins: 11, totalWins: 11, losses: 5, slips: 16, totalSlips: 16, winRate: 68.8, totalProfit: 188000, isDemo: true },
+  { id: "demo_darpredictor", username: "DarPredictor", name: "DarPredictor", points: 1250, weeklyPoints: 310, monthlyPoints: 940, wins: 9, totalWins: 9, losses: 4, slips: 13, totalSlips: 13, winRate: 69.2, totalProfit: 156000, isDemo: true },
+  { id: "demo_kilimanjarobet", username: "KilimanjaroBet", name: "KilimanjaroBet", points: 1080, weeklyPoints: 260, monthlyPoints: 820, wins: 8, totalWins: 8, losses: 4, slips: 12, totalSlips: 12, winRate: 66.7, totalProfit: 124000, isDemo: true },
+  { id: "demo_zanzibarsharp", username: "ZanzibarSharp", name: "ZanzibarSharp", points: 920, weeklyPoints: 220, monthlyPoints: 690, wins: 7, totalWins: 7, losses: 4, slips: 11, totalSlips: 11, winRate: 63.6, totalProfit: 96000, isDemo: true },
+  { id: "demo_arushapicks", username: "ArushaPicks", name: "ArushaPicks", points: 790, weeklyPoints: 180, monthlyPoints: 580, wins: 6, totalWins: 6, losses: 4, slips: 10, totalSlips: 10, winRate: 60.0, totalProfit: 74000, isDemo: true },
+  { id: "demo_mwanzalegend", username: "MwanzaLegend", name: "MwanzaLegend", points: 640, weeklyPoints: 140, monthlyPoints: 470, wins: 5, totalWins: 5, losses: 4, slips: 9, totalSlips: 9, winRate: 55.6, totalProfit: 52000, isDemo: true }
+];
+
+function getPeriodPoints(entry, period) {
+  if (period === "week") return Math.max(0, Math.round(Number(entry?.weeklyPoints ?? entry?.points) || 0));
+  if (period === "month") return Math.max(0, Math.round(Number(entry?.monthlyPoints ?? entry?.points) || 0));
+  return Math.max(0, Math.round(Number(entry?.points) || 0));
+}
+
+function getEntryWinRate(entry) {
+  const wr = Number(entry?.winRate);
+  if (Number.isFinite(wr) && wr > 0) return Math.min(100, Math.round(wr * 10) / 10);
+  const wins = Math.max(0, Number(entry?.totalWins ?? entry?.wins) || 0);
+  const losses = Math.max(0, Number(entry?.losses) || 0);
+  const settled = wins + losses;
+  if (settled > 0) return Math.min(100, Math.round((wins / settled) * 1000) / 10);
+  const slips = Math.max(0, Number(entry?.totalSlips ?? entry?.slips) || 0);
+  if (slips > 0) return Math.min(100, Math.round((wins / slips) * 1000) / 10);
+  return 0;
+}
+
+function formatProfitShort(tzs) {
+  const n = Math.round(Number(tzs) || 0);
+  if (n === 0) return "0 TZS";
+  const sign = n > 0 ? "+" : "-";
+  return `${sign}${Math.abs(n).toLocaleString()} TZS`;
+}
+
+function renderPodiumSlot(entry, rankNum, period, isOnlineNow, actions, isAi) {
+  const tierClass = rankNum === 1 ? "is-first" : rankNum === 2 ? "is-second" : "is-third";
+  const medalLabel = rankNum === 1 ? "GOLD" : rankNum === 2 ? "SILVER" : "BRONZE";
+  const medalColor = rankNum === 1 ? "#FFC107" : rankNum === 2 ? "#D1D5DB" : "#D97706";
+  const avatarSize = rankNum === 1 ? 62 : 48;
+  const pts = getPeriodPoints(entry, period);
+  const wr = getEntryWinRate(entry);
+  const displayName = String(entry.name || entry.username || "Tipster").slice(0, 18);
+
+  const slot = el("div", {
+    class: `podium-slot ${tierClass}${isAi ? " lb-row-clickable" : ""}`,
+    style: { animationDelay: `${rankNum === 1 ? 40 : rankNum === 2 ? 120 : 180}ms` },
+    onClick: isAi && actions.openAiProfile ? () => actions.openAiProfile() : undefined
+  }, [
+    rankNum === 1
+      ? el("div", { class: "podium-crown" }, [icon("crown", 22, "#FFC107", "", 2)])
+      : el("div", { class: "podium-rank-num", style: { color: medalColor }, text: `#${rankNum}` }),
+    el("div", { class: "podium-avatar-wrap" }, [
+      renderAvatarWithPresence(
+        displayName,
+        entry.photoBase64 || entry.avatar || entry.photoURL || (isAi ? GOLDEN_AI_AVATAR : ""),
+        avatarSize,
+        isOnlineNow
+      )
+    ]),
+    el("span", {
+      class: `podium-medal-badge medal-${medalLabel.toLowerCase()}`,
+      text: `${rankNum === 1 ? "1ST · " : rankNum === 2 ? "2ND · " : "3RD · "}${medalLabel}`
+    }),
+    el("strong", {
+      class: "podium-name" + (isAi ? " gold" : ""),
+      text: displayName
+    }),
+    el("div", { class: "podium-pts gold", text: `${pts.toLocaleString()} pts` }),
+    el("div", { class: "podium-meta sub", text: `${wr}% WR · ${entry.totalWins ?? entry.wins ?? 0}W` })
+  ]);
+  return slot;
+}
+
 export function renderTipsters(container, state, actions) {
-  const fullLb = Array.isArray(state.leaderboard) ? state.leaderboard : [];
+  const realLb = Array.isArray(state.leaderboard) ? state.leaderboard : [];
   const isGlobal = state.leaderboardSource === "global";
+  const period = state.leaderboardPeriod || "all";
   const filter = state.leaderboardFilter || "all";
+  const isOffline = (typeof navigator !== "undefined" && !navigator.onLine) || state.leaderboardSource === "offline";
+  const showDemo = !state.leaderboardLoading && realLb.length === 0;
+  const sourceRows = showDemo ? DEMO_LEADERBOARD_USERS : realLb;
+
+  const sortedByPeriod = [...sourceRows].sort((a, b) => {
+    const dp = getPeriodPoints(b, period) - getPeriodPoints(a, period);
+    if (dp !== 0) return dp;
+    const dw = (Number(b.totalWins ?? b.wins) || 0) - (Number(a.totalWins ?? a.wins) || 0);
+    if (dw !== 0) return dw;
+    return getEntryWinRate(b) - getEntryWinRate(a);
+  });
 
   const isAiEntry = (e) => e && (e.id === GOLDEN_AI_UID || e.uid === GOLDEN_AI_UID || String(e.username || "").toLowerCase().includes("golden ai"));
   const myUid = state.user?.uid ? String(state.user.uid) : "";
@@ -2968,30 +3063,75 @@ export function renderTipsters(container, state, actions) {
     ? String(state.profile?.name || state.user.displayName || state.user.username || "").toLowerCase()
     : "";
   const isMeEntry = (e) => Boolean(
-    e && (
+    e && !e.isDemo && (
       (myUid && (e.uid === myUid || e.id === myUid)) ||
       (myNameLower && String(e.username || "").toLowerCase() === myNameLower)
     )
   );
 
-  const aiIdx = fullLb.findIndex(isAiEntry);
-  const aiEntry = aiIdx >= 0 ? fullLb[aiIdx] : { id: GOLDEN_AI_UID, username: GOLDEN_AI_NAME, photoURL: GOLDEN_AI_AVATAR, points: 0, wins: 0, slips: 0 };
-  const aiRankLabel = aiIdx >= 0 ? `#${aiIdx + 1}` : "—";
-  const aiPts = Math.max(0, Math.round(Number(aiEntry.points) || 0));
+  // Offline / Error Banner (never crash or go blank)
+  if (isOffline || state.leaderboardError) {
+    container.appendChild(
+      el("div", { class: "card offline-retry-card" }, [
+        el("div", { class: "row", style: { alignItems: "center", justifyContent: "space-between", gap: "10px", flexWrap: "wrap" } }, [
+          el("div", { class: "row", style: { alignItems: "center", gap: "10px", flex: 1, minWidth: "200px" } }, [
+            icon("alertTriangle", 20, "#FFC107"),
+            el("div", {}, [
+              el("strong", { style: { color: "#FFFFFF", fontSize: "13.5px", display: "block" }, text: "No Internet - Check Connection - Tap to Retry" }),
+              el("span", { class: "sub", style: { margin: 0, fontSize: "11.5px" }, text: showDemo ? "Showing preview rankings until you reconnect." : "Showing last synced rankings." })
+            ])
+          ]),
+          el("button", {
+            type: "button",
+            class: "btn btn-gold btn-sm",
+            onClick: () => (actions.retryConnection ? actions.retryConnection() : actions.refreshLeaderboard && actions.refreshLeaderboard())
+          }, [icon("refresh", 14, "#0D0D0D", "", 2), "Retry"])
+        ])
+      ])
+    );
+  }
 
-  const myIdx = fullLb.findIndex(isMeEntry);
-  const myPts = myIdx >= 0 ? Math.max(0, Math.round(Number(fullLb[myIdx].points) || 0)) : 0;
-  const myRankLabel = myIdx >= 0 ? `#${myIdx + 1}` : (state.user ? "Unranked" : "Guest");
-  const gap = aiPts - myPts;
-  const gapLabel = !state.user
-    ? "Sign in to race Golden AI!"
-    : gap > 0
-      ? `You trail Golden AI by ${gap} pts`
-      : gap < 0
-        ? `You beat Golden AI by ${Math.abs(gap)} pts!`
-        : "You are tied with Golden AI!";
+  // My Rank Card on top
+  const myRealIdx = realLb.findIndex(isMeEntry);
+  const myEntry = myRealIdx >= 0 ? realLb[myRealIdx] : null;
+  const myPts = myEntry ? getPeriodPoints(myEntry, period) : Math.max(0, Math.round(Number(state.profile?.points) || 0));
+  const myRankNum = myRealIdx >= 0 ? myRealIdx + 1 : 0;
+  const totalReal = Math.max(1, realLb.length);
+  const myTopPct = myRankNum > 0 ? Math.max(1, Math.min(100, Math.round((myRankNum / totalReal) * 100))) : 0;
+  const myRankSummary = !state.user
+    ? "Sign in to claim your global rank and climb the podium!"
+    : myRankNum > 0
+      ? `Your Rank: #${myRankNum} · ${myPts.toLocaleString()} points · Top ${myTopPct}%`
+      : `Unranked · ${myPts.toLocaleString()} points · Post a slip to enter Top 50`;
 
-  // Real-time Online Now & Joined Members strip on Leaderboard too
+  container.appendChild(
+    el("div", { class: "my-rank-card go-card-enter" }, [
+      el("div", { class: "row", style: { alignItems: "center", gap: "12px", flexWrap: "wrap" } }, [
+        renderAvatarCircle(
+          state.user ? (state.profile?.name || state.user.displayName || "You") : "Y",
+          state.profilePhoto || state.profile?.photoURL || state.user?.photoURL || "",
+          48,
+          "my-rank-avatar"
+        ),
+        el("div", { style: { flex: 1, minWidth: "180px" } }, [
+          el("div", { class: "row-wrap", style: { alignItems: "center", gap: "6px" } }, [
+            el("span", { class: "badge badge-gold", text: myRankNum > 0 ? `RANK #${myRankNum}` : "MY RANK" }),
+            el("span", { class: isGlobal && !showDemo ? "badge badge-green" : "badge badge-yellow", text: isGlobal && !showDemo ? "LIVE SYNC" : showDemo ? "DEMO PREVIEW" : "SYNCING" })
+          ]),
+          el("div", { class: "my-rank-headline", text: myRankSummary }),
+          el("div", { class: "sub", style: { margin: "2px 0 0", fontSize: "11.5px" }, text: "Win = +100 pts + profit · Sure Bet = +150 pts · Lose = +10 pts" })
+        ]),
+        el("button", {
+          type: "button",
+          class: "btn btn-gold btn-sm",
+          text: state.user ? "Post Winning Slip" : "Sign In",
+          onClick: () => actions.go(state.user ? "/compose" : "/account")
+        })
+      ])
+    ])
+  );
+
+  // Real-time Online Now & Joined Members strip
   container.appendChild(renderOnlineNowSection(state, actions));
 
   // Build online lookup map by uid & lowercase username
@@ -3005,8 +3145,112 @@ export function renderTipsters(container, state, actions) {
       if (p.username) onlineByName.set(String(p.username).toLowerCase(), true);
     }
   });
+  const checkOnline = (entry) => {
+    if (!entry || entry.isDemo) return false;
+    if (isAiEntry(entry)) return true;
+    return Boolean(
+      isUserOnline(entry) ||
+      onlineById.get(String(entry.uid || "")) ||
+      onlineById.get(String(entry.id || "")) ||
+      onlineByName.get(String(entry.username || "").toLowerCase())
+    );
+  };
+
+  // Timeframe Tabs: This Week / This Month / All Time
+  container.appendChild(
+    el("div", { class: "rank-period-tabs", role: "tablist", "aria-label": "Leaderboard timeframe" }, [
+      ["week", "This Week"],
+      ["month", "This Month"],
+      ["all", "All Time"]
+    ].map(([val, label]) =>
+      el("button", {
+        type: "button",
+        role: "tab",
+        class: "rank-period-tab" + (period === val ? " active" : ""),
+        text: label,
+        onClick: () => actions.setLeaderboardPeriod && actions.setLeaderboardPeriod(val)
+      })
+    ))
+  );
+
+  // Loading state with >3s "Loading GoldenOdds..." message
+  if (state.leaderboardLoading && realLb.length === 0) {
+    container.appendChild(
+      el("div", { class: "card card-gold" }, [
+        el("div", { class: "row", style: { alignItems: "center", gap: "8px", marginBottom: "12px" } }, [
+          el("span", { class: "auth-spinner" }),
+          el("strong", {
+            class: "gold",
+            text: state.leaderboardSlowLoading ? "Loading GoldenOdds..." : "Loading live rankings..."
+          })
+        ]),
+        el("div", { class: "podium-skeleton-row" }, [
+          el("div", { class: "skeleton podium-skel-sm" }),
+          el("div", { class: "skeleton podium-skel-lg" }),
+          el("div", { class: "skeleton podium-skel-sm" })
+        ]),
+        renderSkeletonRows(5)
+      ])
+    );
+    return;
+  }
+
+  // Demo Preview Callout when Firestore has no users yet
+  if (showDemo) {
+    container.appendChild(
+      el("div", { class: "card card-tip-admin go-card-enter", style: { textAlign: "center", padding: "16px" } }, [
+        el("div", { class: "row", style: { justifyContent: "center", alignItems: "center", gap: "6px", marginBottom: "6px" } }, [
+          icon("trophy", 18, "#FFC107"),
+          el("span", { class: "badge badge-gold", text: "DEMO PREVIEW" })
+        ]),
+        el("strong", { style: { display: "block", fontSize: "15px", color: "#FFFFFF" }, text: "You can be #1 - Post your first winning slip" }),
+        el("p", { class: "sub", style: { margin: "4px auto 12px", maxWidth: "400px" }, text: "No ranked players have posted yet. Preview rankings are shown below until real slips are verified." }),
+        el("button", {
+          type: "button",
+          class: "btn btn-gold",
+          text: "You can be #1 - Post your first winning slip",
+          onClick: () => actions.go(state.user ? "/compose" : "/account")
+        })
+      ])
+    );
+  }
+
+  // Filter Pills: [All] [Users Only] [AI vs Users]
+  const visibleRows = sortedByPeriod
+    .filter((e) => {
+      if (filter === "users") return !isAiEntry(e);
+      if (filter === "ai-vs-users") return isAiEntry(e) || isMeEntry(e);
+      return true;
+    })
+    .slice(0, 50);
+
+  // Top 3 Podium (2nd left, 1st center higher with crown, 3rd right)
+  const podiumSource = visibleRows.slice(0, 3);
+  if (podiumSource.length > 0) {
+    const podiumWrap = el("div", { class: "podium-grid" });
+    const first = podiumSource[0];
+    const second = podiumSource[1];
+    const third = podiumSource[2];
+    if (second) podiumWrap.appendChild(renderPodiumSlot(second, 2, period, checkOnline(second), actions, isAiEntry(second)));
+    if (first) podiumWrap.appendChild(renderPodiumSlot(first, 1, period, checkOnline(first), actions, isAiEntry(first)));
+    if (third) podiumWrap.appendChild(renderPodiumSlot(third, 3, period, checkOnline(third), actions, isAiEntry(third)));
+    container.appendChild(podiumWrap);
+  }
 
   // "Can you beat Golden AI?" Challenge Card
+  const aiIdx = sortedByPeriod.findIndex(isAiEntry);
+  const aiEntry = aiIdx >= 0 ? sortedByPeriod[aiIdx] : { id: GOLDEN_AI_UID, username: GOLDEN_AI_NAME, photoURL: GOLDEN_AI_AVATAR, points: 0, wins: 0, slips: 0 };
+  const aiPts = getPeriodPoints(aiEntry, period);
+  const aiRankLabel = aiIdx >= 0 ? `#${aiIdx + 1}` : "—";
+  const gap = aiPts - myPts;
+  const gapLabel = !state.user
+    ? "Sign in to race Golden AI!"
+    : gap > 0
+      ? `You trail Golden AI by ${gap.toLocaleString()} pts`
+      : gap < 0
+        ? `You beat Golden AI by ${Math.abs(gap).toLocaleString()} pts!`
+        : "You are tied with Golden AI!";
+
   container.appendChild(
     el("div", { class: "ai-challenge-card" }, [
       el("div", { class: "row", style: { alignItems: "center", justifyContent: "space-between", gap: "8px" } }, [
@@ -3027,7 +3271,7 @@ export function renderTipsters(container, state, actions) {
             renderAvatarCircle(GOLDEN_AI_NAME, GOLDEN_AI_AVATAR, 36)
           ]),
           el("div", { style: { fontSize: "12px", fontWeight: "800" }, text: aiIdx === 0 ? "Golden AI (#1)" : "Golden AI" }),
-          el("div", { class: "gold", style: { fontSize: "18px", fontWeight: "900" }, text: `${aiPts} pts` }),
+          el("div", { class: "gold", style: { fontSize: "18px", fontWeight: "900" }, text: `${aiPts.toLocaleString()} pts` }),
           el("div", { class: "sub", style: { fontSize: "11px" }, text: `Rank ${aiRankLabel}` })
         ]),
         el("div", { class: "ai-vs-pill", text: "VS" }),
@@ -3036,23 +3280,15 @@ export function renderTipsters(container, state, actions) {
             renderAvatarCircle(state.user ? (state.profile?.name || state.user.displayName || "You") : "Y", state.profilePhoto || state.user?.photoURL || "", 36)
           ]),
           el("div", { style: { fontSize: "12px", fontWeight: "800" }, text: state.user ? "You" : "Guest" }),
-          el("div", { class: gap <= 0 && state.user ? "green" : "gold", style: { fontSize: "18px", fontWeight: "900" }, text: `${myPts} pts` }),
-          el("div", { class: "sub", style: { fontSize: "11px" }, text: `Rank ${myRankLabel}` })
+          el("div", { class: gap <= 0 && state.user ? "green" : "gold", style: { fontSize: "18px", fontWeight: "900" }, text: `${myPts.toLocaleString()} pts` }),
+          el("div", { class: "sub", style: { fontSize: "11px" }, text: myRankNum > 0 ? `Rank #${myRankNum}` : state.user ? "Unranked" : "Guest" })
         ])
       ]),
       el("div", { class: "sub", style: { textAlign: "center", marginTop: "8px", fontWeight: "700" }, text: gapLabel })
     ])
   );
 
-  // Filter Pills: [All] [Users Only] [AI vs Users]
-  const visibleRows = fullLb
-    .filter((e) => {
-      if (filter === "users") return !isAiEntry(e);
-      if (filter === "ai-vs-users") return isAiEntry(e) || isMeEntry(e);
-      return true;
-    })
-    .slice(0, 20);
-
+  // Full Leaderboard List (#4 to #50, or all rows when filtered)
   const filterBar = el("div", { class: "row-wrap", style: { gap: "6px", marginBottom: "10px" } }, [
     ["all", "All"],
     ["users", "Users Only"],
@@ -3066,27 +3302,27 @@ export function renderTipsters(container, state, actions) {
     })
   ));
 
+  const listRows = visibleRows.slice(3);
   const lbCard = el("div", { class: "card card-gold" }, [
     el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap", marginBottom: "8px" } }, [
       el("div", {}, [
         el("div", { class: "row-wrap", style: { alignItems: "center", gap: "8px" } }, [
-          el("h2", { class: "section-title", style: { margin: 0 }, text: "Global Leaderboard (Top 20)" }),
+          el("h2", { class: "section-title", style: { margin: 0 }, text: "Rankings (#4–#50)" }),
           el("span", {
-            class: isGlobal ? "badge badge-won" : "badge badge-pending",
-            text: isGlobal ? "GLOBAL" : "OFFLINE"
+            class: showDemo ? "badge badge-yellow" : isGlobal ? "badge badge-green" : "badge badge-muted",
+            text: showDemo ? "DEMO" : isGlobal ? "GLOBAL" : "SYNCING"
           })
         ]),
         el("p", {
           class: "sub",
           style: { marginTop: "4px" },
-          text: isGlobal
-            ? "Synced live from Firestore. Win = +10 + odds bonus, Loss = -2."
-            : state.leaderboardError
-              ? state.leaderboardError
-              : "Connecting to Firestore leaderboard..."
+          text: showDemo
+            ? "Preview data shown — live Firestore sync replaces this automatically once players win."
+            : "Synced live from Firestore across all phones & laptops."
         })
       ]),
       el("button", {
+        type: "button",
         class: "btn btn-outline btn-sm",
         text: state.leaderboardLoading ? "Loading..." : "Refresh",
         disabled: Boolean(state.leaderboardLoading),
@@ -3096,83 +3332,46 @@ export function renderTipsters(container, state, actions) {
     filterBar
   ]);
 
-  if (visibleRows.length === 0) {
+  if (listRows.length === 0) {
     lbCard.appendChild(
-      state.leaderboardLoading
-        ? el("div", { style: { marginTop: "8px" } }, [
-            el("div", { class: "sub", style: { display: "flex", alignItems: "center", gap: "6px", marginBottom: "6px" } }, [
-              el("span", { class: "auth-spinner" }),
-              el("span", { text: "Loading global leaderboard..." })
-            ]),
-            renderSkeletonRows(5)
-          ])
-        : el("div", { class: "sub-item", style: { marginTop: "10px", textAlign: "center", padding: "24px 12px" } }, [
-            el("strong", {
-              style: { display: "block", marginBottom: "4px" },
-              text: "No users yet"
-            }),
-            el("p", {
-              class: "sub",
-              text: state.leaderboardError
-                ? state.leaderboardError
-                : "Sign in with Google or Phone OTP and save a slip to appear here for all devices!"
-            })
-          ])
+      el("div", { class: "empty-state-box", style: { marginTop: "8px", padding: "24px 12px" } }, [
+        icon("users", 28, "#9CA3AF"),
+        el("strong", { style: { color: "#FFFFFF" }, text: visibleRows.length > 0 ? "All active players are on the Podium above!" : "No players match this filter yet" }),
+        el("span", { class: "sub", style: { margin: 0 }, text: "Post a winning slip to claim your spot in the Top 50." }),
+        el("button", {
+          type: "button",
+          class: "btn btn-gold btn-sm",
+          text: "Post Winning Slip",
+          onClick: () => actions.go(state.user ? "/compose" : "/account")
+        })
+      ])
     );
   } else {
     const headerRow = el(
       "div",
-      {
-        class: "sub-item",
-        style: {
-          display: "grid",
-          gridTemplateColumns: "42px 40px 1fr 68px 46px",
-          gap: "8px",
-          alignItems: "center",
-          fontSize: "11px",
-          textTransform: "uppercase",
-          letterSpacing: "0.04em",
-          opacity: "0.75",
-          marginTop: "6px",
-          paddingBottom: "6px"
-        }
-      },
+      { class: "lb-rank-row lb-rank-head" },
       [
         el("span", { text: "Rank" }),
-        el("span", { text: "" }),
         el("span", { text: "Player" }),
-        el("span", { style: { textAlign: "right" }, text: "Points" }),
-        el("span", { style: { textAlign: "right" }, text: "Wins" })
+        el("span", { style: { textAlign: "right" }, text: "WR" }),
+        el("span", { style: { textAlign: "right" }, text: "Points" })
       ]
     );
     lbCard.appendChild(headerRow);
 
-    visibleRows.forEach((entry) => {
-      const globalRank = fullLb.indexOf(entry) + 1;
+    listRows.forEach((entry, i) => {
+      const rankNum = i + 4;
       const isAi = isAiEntry(entry);
       const isMe = isMeEntry(entry);
-      const isOnlineNow = isAi
-        ? true
-        : Boolean(
-            isUserOnline(entry) ||
-            onlineById.get(String(entry.uid || "")) ||
-            onlineById.get(String(entry.id || "")) ||
-            onlineByName.get(String(entry.username || "").toLowerCase())
-          );
-      const rankTxt = `#${globalRank}`;
+      const isOnlineNow = checkOnline(entry);
+      const pts = getPeriodPoints(entry, period);
+      const wr = getEntryWinRate(entry);
+      const profitStr = formatProfitShort(entry.totalProfit);
+      const displayName = String(entry.name || entry.username || "Player");
+
       const rowProps = {
-        class: "sub-item" + (isAi ? " lb-row-clickable" : ""),
-        style: {
-          display: "grid",
-          gridTemplateColumns: "42px 40px 1fr 68px 46px",
-          gap: "8px",
-          alignItems: "center",
-          borderColor: isMe
-            ? "rgba(245, 197, 24, 0.7)"
-            : isAi
-              ? "rgba(245, 197, 66, 0.45)"
-              : undefined
-        }
+        class: "lb-rank-row" + (isAi ? " lb-row-clickable" : "") + (isMe ? " is-me" : ""),
+        style: { animationDelay: `${Math.min(i, 12) * 35}ms` }
       };
       if (isAi) {
         rowProps.onClick = () => actions.openAiProfile && actions.openAiProfile();
@@ -3181,31 +3380,31 @@ export function renderTipsters(container, state, actions) {
 
       lbCard.appendChild(
         el("div", rowProps, [
-          el("strong", { class: globalRank <= 3 ? "gold" : "", style: { fontSize: isAi && globalRank === 1 ? "12px" : "13px" }, text: rankTxt }),
-          renderAvatarWithPresence(entry.username, entry.photoBase64 || entry.photoURL || (isAi ? GOLDEN_AI_AVATAR : ""), 34, isOnlineNow),
-          el("div", { style: { overflow: "hidden" } }, [
-            el("strong", {
-              class: isAi ? "gold" : "",
-              style: { display: "block", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" },
-              text: `${entry.username}${isMe ? " (You)" : ""}`
-            }),
-            el("span", {
-              class: "sub",
-              style: { fontSize: "11px" },
-              text: isAi
-                ? "AI Bot · Tap for stats"
-                : `${isOnlineNow ? "Online now" : "Offline"}${entry.slips > 0 ? ` · ${entry.slips} slips` : ""}`
-            })
+          el("strong", { class: "lb-rank-num", text: `#${rankNum}` }),
+          el("div", { class: "row", style: { alignItems: "center", gap: "8px", minWidth: 0 } }, [
+            renderAvatarWithPresence(displayName, entry.photoBase64 || entry.avatar || entry.photoURL || (isAi ? GOLDEN_AI_AVATAR : ""), 34, isOnlineNow),
+            el("div", { style: { minWidth: 0, overflow: "hidden" } }, [
+              el("strong", {
+                class: isAi ? "gold" : "",
+                style: { display: "block", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontSize: "13.5px" },
+                text: `${displayName}${isMe ? " (You)" : ""}`
+              }),
+              el("span", {
+                class: "sub",
+                style: { fontSize: "11px", margin: 0, display: "block", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" },
+                text: `${entry.totalWins ?? entry.wins ?? 0}W · ${profitStr}${entry.isDemo ? " · Preview" : ""}`
+              })
+            ])
           ]),
+          el("span", {
+            class: wr >= 65 ? "green" : "sub",
+            style: { textAlign: "right", fontSize: "12.5px", fontWeight: "700", fontVariantNumeric: "tabular-nums" },
+            text: `${wr}%`
+          }),
           el("strong", {
             class: "gold",
-            style: { textAlign: "right", fontVariantNumeric: "tabular-nums" },
-            text: String(Math.max(0, Math.round(Number(entry.points) || 0)))
-          }),
-          el("span", {
-            class: "sub",
-            style: { textAlign: "right", fontVariantNumeric: "tabular-nums" },
-            text: String(Math.max(0, Math.round(Number(entry.wins) || 0)))
+            style: { textAlign: "right", fontSize: "13.5px", fontVariantNumeric: "tabular-nums" },
+            text: pts.toLocaleString()
           })
         ])
       );
@@ -3858,7 +4057,15 @@ export function renderMySlips(container, state, actions) {
       ])
     );
   });
-  if (state.savedAccas.length === 0) accaCard.appendChild(el("p", { class: "sub", text: "No saved accas yet." }));
+  if (state.savedAccas.length === 0) {
+    accaCard.appendChild(
+      el("div", { class: "empty-state-box" }, [
+        icon("ticket", 24, "#9CA3AF"),
+        el("span", { class: "sub", style: { margin: 0 }, text: "No saved accas yet." }),
+        el("button", { type: "button", class: "btn btn-outline btn-sm", text: "Browse Live Games", onClick: () => actions.go("/live") })
+      ])
+    );
+  }
   container.appendChild(accaCard);
 
   // Published Slips
@@ -3885,7 +4092,15 @@ export function renderMySlips(container, state, actions) {
       ])
     );
   });
-  if (state.mySlips.length === 0) pubCard.appendChild(el("p", { class: "sub", text: "No published slips yet." }));
+  if (state.mySlips.length === 0) {
+    pubCard.appendChild(
+      el("div", { class: "empty-state-box" }, [
+        icon("trophy", 24, "#9CA3AF"),
+        el("span", { class: "sub", style: { margin: 0 }, text: "No published slips yet. Post a code to climb Ranks!" }),
+        el("button", { type: "button", class: "btn btn-gold btn-sm", text: "+ Post Slip", onClick: () => actions.go("/compose") })
+      ])
+    );
+  }
   container.appendChild(pubCard);
 
   // Saved Pasted Slips
@@ -3901,7 +4116,15 @@ export function renderMySlips(container, state, actions) {
       ])
     )
   );
-  if (state.savedSlips.length === 0) savedCard.appendChild(el("p", { class: "sub", text: "No saved pasted slips yet." }));
+  if (state.savedSlips.length === 0) {
+    savedCard.appendChild(
+      el("div", { class: "empty-state-box" }, [
+        icon("ticket", 24, "#9CA3AF"),
+        el("span", { class: "sub", style: { margin: 0 }, text: "No saved pasted slips yet." }),
+        el("button", { type: "button", class: "btn btn-outline btn-sm", text: "Open Bet Checker", onClick: () => actions.go("/paste-slip") })
+      ])
+    );
+  }
   container.appendChild(savedCard);
 
   // Favourites

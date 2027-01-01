@@ -279,13 +279,22 @@ service cloud.firestore {
 
     function isValidLeaderboardEntry(data) {
       return data.keys().hasAll(['username', 'points', 'wins']) &&
-             data.keys().hasOnly(['uid', 'username', 'photoURL', 'photoBase64', 'points', 'wins', 'losses', 'slips', 'isOnline', 'lastActive', 'date']) &&
+             data.keys().hasOnly(['uid', 'username', 'name', 'avatar', 'photoURL', 'photoBase64', 'points', 'weeklyPoints', 'monthlyPoints', 'wins', 'totalWins', 'losses', 'slips', 'totalSlips', 'winRate', 'totalProfit', 'rank', 'isOnline', 'lastActive', 'date']) &&
              (!('uid' in data) || (data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128)) &&
              data.username is string && data.username.size() >= 2 && data.username.size() <= 40 &&
+             (!('name' in data) || (data.name is string && data.name.size() >= 1 && data.name.size() <= 60)) &&
+             (!('avatar' in data) || (data.avatar is string && data.avatar.size() <= 500)) &&
              data.points is int && data.points >= 0 && data.points <= 10000000 &&
+             (!('weeklyPoints' in data) || (data.weeklyPoints is int && data.weeklyPoints >= 0 && data.weeklyPoints <= 10000000)) &&
+             (!('monthlyPoints' in data) || (data.monthlyPoints is int && data.monthlyPoints >= 0 && data.monthlyPoints <= 10000000)) &&
              data.wins is int && data.wins >= 0 && data.wins <= 100000 &&
+             (!('totalWins' in data) || (data.totalWins is int && data.totalWins >= 0 && data.totalWins <= 100000)) &&
              (!('losses' in data) || (data.losses is int && data.losses >= 0 && data.losses <= 100000)) &&
              (!('slips' in data) || (data.slips is int && data.slips >= 0 && data.slips <= 100000)) &&
+             (!('totalSlips' in data) || (data.totalSlips is int && data.totalSlips >= 0 && data.totalSlips <= 100000)) &&
+             (!('winRate' in data) || ((data.winRate is int || data.winRate is float) && data.winRate >= 0 && data.winRate <= 100)) &&
+             (!('totalProfit' in data) || ((data.totalProfit is int || data.totalProfit is float) && data.totalProfit >= -100000000 && data.totalProfit <= 1000000000)) &&
+             (!('rank' in data) || (data.rank is int && data.rank >= 0 && data.rank <= 100000)) &&
              (!('isOnline' in data) || data.isOnline is bool) &&
              (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 500)) &&
              (!('photoBase64' in data) || (data.photoBase64 is string && data.photoBase64.size() <= 285000)) &&
@@ -486,7 +495,7 @@ service cloud.firestore {
                        incoming().points >= 0 &&
                        (isAdmin() || incoming().wins >= existing().wins) &&
                        (incoming().points - existing().points) <= 5000 &&
-                       (existing().points - incoming().points) <= 50 &&
+                       (isAdmin() || (existing().points - incoming().points) <= 200) &&
                        incoming().wins - existing().wins <= 10;
       allow delete: if isAdmin();
     }

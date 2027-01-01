@@ -530,7 +530,7 @@ function requestBrowserNotifPermission() {
   } catch {}
 }
 
-async function syncUserProgressToFirestore({ addPoints = 0, addWins = 0, addSlips = 0, photoBase64 = "" } = {}) {
+async function syncUserProgressToFirestore({ addPoints = 0, addWins = 0, addLosses = 0, addSlips = 0, addProfit = 0, photoBase64 = "" } = {}) {
   const fbUser = fbAuth?.currentUser;
   if (!db || !fbUser?.uid) {
     console.warn("Firestore write failed: Sign in with Google or Phone OTP to sync globally across devices.");
@@ -539,9 +539,11 @@ async function syncUserProgressToFirestore({ addPoints = 0, addWins = 0, addSlip
   }
   const uid = fbUser.uid;
   const nowIso = new Date().toISOString();
-  const deltaPts = Math.min(5000, Math.max(-50, Math.round(Number(addPoints) || 0)));
+  const deltaPts = Math.min(5000, Math.max(-200, Math.round(Number(addPoints) || 0)));
   const incWins = Math.min(10, Math.max(0, Math.round(Number(addWins) || 0)));
+  const incLosses = Math.min(10, Math.max(0, Math.round(Number(addLosses) || 0)));
   const incSlips = Math.min(20, Math.max(0, Math.round(Number(addSlips) || 0)));
+  const deltaProfit = Math.round(Number(addProfit) || 0);
   const displayName = cleanLeaderboardUsername(state.profile?.username || state.profile?.name || deriveAuthUsername(fbUser)) || deriveAuthUsername(fbUser);
   const photoURL = cleanPhotoUrl(state.profile?.photoURL || fbUser.photoURL || "");
   const cleanB64 = String(photoBase64 || state.profilePhoto || state.profile?.photoBase64 || "");
@@ -557,12 +559,22 @@ async function syncUserProgressToFirestore({ addPoints = 0, addWins = 0, addSlip
       const lEx = lSnap.exists() ? lSnap.data() || {} : {};
 
       const prevPts = Math.max(Number(lEx.points) || 0, Number(pEx.points) || 0);
-      const prevWins = Math.max(Number(lEx.wins) || 0, Number(pEx.wins) || 0);
-      const prevSlips = Math.max(Number(lEx.slips) || 0, Number(pEx.slips) || 0);
+      const prevWeekly = Math.max(0, Number(lEx.weeklyPoints) || 0);
+      const prevMonthly = Math.max(0, Number(lEx.monthlyPoints) || 0);
+      const prevWins = Math.max(Number(lEx.totalWins) || 0, Number(lEx.wins) || 0, Number(pEx.wins) || 0);
+      const prevLosses = Math.max(0, Number(lEx.losses) || 0);
+      const prevSlips = Math.max(Number(lEx.totalSlips) || 0, Number(lEx.slips) || 0, Number(pEx.slips) || 0);
+      const prevProfit = Number(lEx.totalProfit) || 0;
 
       const nextPts = Math.min(10000000, Math.max(0, Math.round(prevPts + deltaPts)));
+      const nextWeekly = Math.min(10000000, Math.max(0, Math.round(prevWeekly + Math.max(0, deltaPts))));
+      const nextMonthly = Math.min(10000000, Math.max(0, Math.round(prevMonthly + Math.max(0, deltaPts))));
       const nextWins = Math.min(100000, Math.round(prevWins + incWins));
-      const nextSlips = Math.min(100000, Math.round(prevSlips + incSlips));
+      const nextLosses = Math.min(100000, Math.round(prevLosses + incLosses));
+      const nextSlips = Math.min(100000, Math.max(nextWins + nextLosses, Math.round(prevSlips + incSlips)));
+      const nextProfit = Math.min(1000000000, Math.max(-100000000, Math.round(prevProfit + deltaProfit)));
+      const settledTotal = nextWins + nextLosses;
+      const winRate = settledTotal > 0 ? Math.min(100, Math.round((nextWins / settledTotal) * 1000) / 10) : (nextSlips > 0 ? Math.min(100, Math.round((nextWins / nextSlips) * 1000) / 10) : 0);
 
       const profilePayload = {
         uid,
@@ -583,19 +595,30 @@ async function syncUserProgressToFirestore({ addPoints = 0, addWins = 0, addSlip
       const lbPayload = {
         uid,
         username: displayName,
+        name: displayName,
         points: nextPts,
+        weeklyPoints: nextWeekly,
+        monthlyPoints: nextMonthly,
         wins: nextWins,
+        totalWins: nextWins,
+        losses: nextLosses,
         slips: nextSlips,
+        totalSlips: nextSlips,
+        winRate,
+        totalProfit: nextProfit,
         isOnline: true,
         lastActive: serverTimestamp(),
         date: nowIso
       };
-      if (photoURL) lbPayload.photoURL = photoURL;
+      if (photoURL) {
+        lbPayload.photoURL = photoURL;
+        lbPayload.avatar = photoURL;
+      }
       if (safeB64) lbPayload.photoBase64 = safeB64;
 
       tx.set(pRef, profilePayload, { merge: true });
       tx.set(lRef, lbPayload, { merge: true });
-      return { points: nextPts, wins: nextWins, slips: nextSlips };
+      return { points: nextPts, wins: nextWins, losses: nextLosses, slips: nextSlips, winRate, totalProfit: nextProfit };
     });
 
     if (state.profile && state.user?.uid === uid) {
@@ -730,13 +753,24 @@ function cleanLeaderboardUsername(raw) {
     .slice(0, 30);
 }
 
+function computeEntryWinRate(wins, losses, slips, explicitRate) {
+  const exp = Number(explicitRate);
+  if (Number.isFinite(exp) && exp >= 0 && exp <= 100 && (wins > 0 || losses > 0 || exp > 0)) {
+    return Math.round(exp * 10) / 10;
+  }
+  const settled = (Number(wins) || 0) + (Number(losses) || 0);
+  if (settled > 0) return Math.min(100, Math.round(((Number(wins) || 0) / settled) * 1000) / 10);
+  if ((Number(slips) || 0) > 0) return Math.min(100, Math.round(((Number(wins) || 0) / (Number(slips) || 1)) * 1000) / 10);
+  return 0;
+}
+
 function normalizeFirestoreLeaderboardDoc(docId, data = {}) {
-  const isAi = docId === GOLDEN_AI_UID || data.uid === GOLDEN_AI_UID || String(data.username || "").toLowerCase().includes("golden ai");
-  const cleanName = isAi ? GOLDEN_AI_NAME : cleanLeaderboardUsername(data.username || docId || "");
+  const isAi = docId === GOLDEN_AI_UID || data.uid === GOLDEN_AI_UID || String(data.username || data.name || "").toLowerCase().includes("golden ai");
+  const cleanName = isAi ? GOLDEN_AI_NAME : cleanLeaderboardUsername(data.username || data.name || docId || "");
   if (cleanName.length < 2 || (!isAi && isDemoUsername(cleanName))) return null;
   const rawPhoto = String(data.photoBase64 || "");
   const photoBase64 = rawPhoto.startsWith("data:image/") && rawPhoto.length <= MAX_PHOTO_CHARS ? rawPhoto : "";
-  const photoURL = isAi ? GOLDEN_AI_AVATAR : cleanPhotoUrl(data.photoURL || "");
+  const photoURL = isAi ? GOLDEN_AI_AVATAR : cleanPhotoUrl(data.avatar || data.photoURL || "");
   const rawLast = data.lastActive;
   const lastActiveStr =
     typeof rawLast === "string"
@@ -744,15 +778,33 @@ function normalizeFirestoreLeaderboardDoc(docId, data = {}) {
       : rawLast && typeof rawLast.toDate === "function"
         ? rawLast.toDate().toISOString()
         : String(data.date || "");
+  const wins = Math.max(0, Math.round(Number(data.totalWins ?? data.wins) || 0));
+  const losses = Math.max(0, Math.round(Number(data.losses) || 0));
+  const slips = Math.max(wins + losses, Math.round(Number(data.totalSlips ?? data.slips) || 0));
+  const points = Math.max(0, Math.round(Number(data.points) || 0));
+  const weeklyPoints = Math.max(0, Math.round(Number(data.weeklyPoints ?? data.points) || 0));
+  const monthlyPoints = Math.max(0, Math.round(Number(data.monthlyPoints ?? data.points) || 0));
+  const totalProfit = Number.isFinite(Number(data.totalProfit)) ? Math.round(Number(data.totalProfit)) : 0;
+  const winRate = computeEntryWinRate(wins, losses, slips, data.winRate);
   return {
     id: docId,
     uid: String(data.uid || docId),
+    name: String(data.name || cleanName),
     username: cleanName,
+    avatar: photoURL,
     photoURL,
     photoBase64,
-    points: Math.max(0, Math.round(Number(data.points) || 0)),
-    wins: Math.max(0, Math.round(Number(data.wins) || 0)),
-    slips: Math.max(0, Math.round(Number(data.slips) || 0)),
+    points,
+    weeklyPoints,
+    monthlyPoints,
+    wins,
+    totalWins: wins,
+    losses,
+    slips,
+    totalSlips: slips,
+    winRate,
+    totalProfit,
+    rank: Math.max(0, Math.round(Number(data.rank) || 0)),
     isOnline: data.isOnline !== false,
     lastActive: lastActiveStr
   };
@@ -760,29 +812,48 @@ function normalizeFirestoreLeaderboardDoc(docId, data = {}) {
 
 function sortLeaderboardTop20(entries) {
   return [...(Array.isArray(entries) ? entries : [])]
-    .filter((e) => e && e.username && String(e.username).trim().length >= 2 && (isAiLeaderboardEntry(e) || !isDemoUsername(e.username)))
+    .filter((e) => e && (e.username || e.name) && String(e.username || e.name).trim().length >= 2 && (isAiLeaderboardEntry(e) || !isDemoUsername(e.username || e.name)))
     .map((e) => {
       const isAi = isAiLeaderboardEntry(e);
-      const cleanName = isAi ? GOLDEN_AI_NAME : cleanLeaderboardUsername(e.username);
+      const cleanName = isAi ? GOLDEN_AI_NAME : cleanLeaderboardUsername(e.username || e.name);
       const rawPhoto = String(e.photoBase64 || "");
       const photoBase64 = rawPhoto.startsWith("data:image/") && rawPhoto.length <= MAX_PHOTO_CHARS ? rawPhoto : "";
-      const photoURL = isAi ? GOLDEN_AI_AVATAR : cleanPhotoUrl(e.photoURL || "");
+      const photoURL = isAi ? GOLDEN_AI_AVATAR : cleanPhotoUrl(e.avatar || e.photoURL || "");
       const docId = String(e.id || e.uid || (isAi ? GOLDEN_AI_UID : safeLeaderboardDocId(cleanName)));
+      const wins = Math.max(0, Math.round(Number(e.totalWins ?? e.wins) || 0));
+      const losses = Math.max(0, Math.round(Number(e.losses) || 0));
+      const slips = Math.max(wins + losses, Math.round(Number(e.totalSlips ?? e.slips) || 0));
+      const points = Math.max(0, Math.round(Number(e.points) || 0));
+      const weeklyPoints = Math.max(0, Math.round(Number(e.weeklyPoints ?? points) || 0));
+      const monthlyPoints = Math.max(0, Math.round(Number(e.monthlyPoints ?? points) || 0));
+      const totalProfit = Number.isFinite(Number(e.totalProfit)) ? Math.round(Number(e.totalProfit)) : 0;
+      const winRate = computeEntryWinRate(wins, losses, slips, e.winRate);
       return {
         id: docId,
         uid: String(e.uid || docId),
+        name: String(e.name || cleanName),
         username: cleanName,
+        avatar: photoURL,
         photoURL,
         photoBase64,
-        points: Math.max(0, Math.round(Number(e.points) || 0)),
-        wins: Math.max(0, Math.round(Number(e.wins) || 0)),
-        slips: Math.max(0, Math.round(Number(e.slips) || 0)),
+        points,
+        weeklyPoints,
+        monthlyPoints,
+        wins,
+        totalWins: wins,
+        losses,
+        slips,
+        totalSlips: slips,
+        winRate,
+        totalProfit,
+        isOnline: e.isOnline !== false,
         lastActive: String(e.lastActive || e.date || "")
       };
     })
     .filter((e) => e.username.length >= 2 && (isAiLeaderboardEntry(e) || !isDemoUsername(e.username)))
-    .sort((a, b) => (b.points - a.points) || (b.wins - a.wins) || a.username.localeCompare(b.username))
-    .slice(0, 20);
+    .sort((a, b) => (b.points - a.points) || (b.wins - a.wins) || (b.winRate - a.winRate) || a.username.localeCompare(b.username))
+    .slice(0, 50)
+    .map((e, idx) => ({ ...e, rank: idx + 1 }));
 }
 
 function loadLocalLeaderboard() {
@@ -937,15 +1008,46 @@ function upsertLocalLeaderboardEntry({ username, points = 0, wins = 0, slips = 0
   return saveLocalLeaderboard(merged);
 }
 
+let lbSlowTimer = null;
+
+function startLeaderboardSlowTimer() {
+  if (lbSlowTimer) clearTimeout(lbSlowTimer);
+  state.leaderboardSlowLoading = false;
+  lbSlowTimer = setTimeout(() => {
+    if (state.leaderboardLoading) {
+      state.leaderboardSlowLoading = true;
+      if (state.route === "/ranks") render();
+    }
+  }, 3000);
+}
+
+function clearLeaderboardSlowTimer() {
+  if (lbSlowTimer) {
+    clearTimeout(lbSlowTimer);
+    lbSlowTimer = null;
+  }
+  state.leaderboardSlowLoading = false;
+}
+
 async function fetchGlobalLeaderboard() {
   state.leaderboardLoading = true;
   state.leaderboardError = "";
+  startLeaderboardSlowTimer();
   if (state.route === "/ranks" || state.route === "/account") render();
 
-  // 1) Primary: Direct Firestore SDK query (live global collection — never localStorage)
+  if (typeof navigator !== "undefined" && !navigator.onLine) {
+    clearLeaderboardSlowTimer();
+    state.leaderboardSource = "offline";
+    state.leaderboardError = "No Internet - Check Connection - Tap to Retry";
+    state.leaderboardLoading = false;
+    if (state.route === "/ranks" || state.route === "/account") render();
+    return state.leaderboard;
+  }
+
+  // 1) Primary: Direct Firestore SDK query (live global Top 50 collection)
   if (db) {
     try {
-      const q = query(collection(db, "leaderboard"), orderBy("points", "desc"), limit(20));
+      const q = query(collection(db, "leaderboard"), orderBy("points", "desc"), limit(50));
       const snap = await getDocs(q);
       const rows = snap.docs
         .map((d) => normalizeFirestoreLeaderboardDoc(d.id, d.data() || {}))
@@ -954,12 +1056,13 @@ async function fetchGlobalLeaderboard() {
       state.leaderboardSource = "global";
       state.leaderboardError = "";
       state.leaderboardLoading = false;
+      clearLeaderboardSlowTimer();
       console.log("Firestore leaderboard loaded:", state.leaderboard.length);
       if (state.route === "/ranks" || state.route === "/account") render();
       return state.leaderboard;
     } catch (error) {
       console.error("Firestore read failed: " + (error?.message || error));
-      state.leaderboardError = "Could not load Firestore leaderboard: " + (error?.message || "check connection");
+      state.leaderboardError = "No Internet - Check Connection - Tap to Retry";
     }
   }
 
@@ -979,6 +1082,7 @@ async function fetchGlobalLeaderboard() {
         state.leaderboardSource = "global";
         state.leaderboardError = "";
         state.leaderboardLoading = false;
+        clearLeaderboardSlowTimer();
         if (state.route === "/ranks" || state.route === "/account") render();
         return state.leaderboard;
       }
@@ -987,10 +1091,11 @@ async function fetchGlobalLeaderboard() {
     }
   }
 
-  // Never fall back to stale localStorage rows when Firestore is the source of truth
   state.leaderboard = [];
   state.leaderboardSource = "error";
+  state.leaderboardError = "No Internet - Check Connection - Tap to Retry";
   state.leaderboardLoading = false;
+  clearLeaderboardSlowTimer();
   if (state.route === "/ranks" || state.route === "/account") render();
   return state.leaderboard;
 }
@@ -1341,7 +1446,7 @@ const state = {
   publicSlips: [],
   publicSlipsLoading: true,
   lastSyncAt: 0,
-  appVersion: "goldenodds-web-v25",
+  appVersion: "goldenodds-web-v26",
   archiveExpanded: false,
   historyTab: "all",
   historyStatusFilter: "all",
@@ -1355,8 +1460,11 @@ const state = {
   })(),
   tipsters: [],
   leaderboard: [],
+  leaderboardPeriod: "all",
+  leaderboardFilter: "all",
   leaderboardSource: "loading",
   leaderboardLoading: true,
+  leaderboardSlowLoading: false,
   leaderboardError: "",
   notifications: [],
   userNotifications: [],
@@ -1536,7 +1644,7 @@ function parseRoute(pathname) {
       slipParams: null
     };
   }
-  if (clean === "/tipsters") return { route: "/ranks", battleId: "", slipParams: null };
+  if (clean === "/tipsters" || clean === "/rank") return { route: "/ranks", battleId: "", slipParams: null };
   if (clean === "/won-slips") return { route: "/community", battleId: "", slipParams: null };
   if (clean === "/tips-history") return { route: "/history", battleId: "", slipParams: null };
   if (clean === "/login") return { route: state.user ? "/" : "/account", battleId: "", slipParams: null };
@@ -2289,11 +2397,15 @@ function autoSettlePastDailySlips() {
   checkPendingPastSlipsForAdminReminder();
 }
 
-function statusScoreTuple(st) {
+function statusScoreTuple(st, { isSureBet = false, profitTzs = 0 } = {}) {
   const s = String(st || "pending").toLowerCase();
-  if (s === "won") return { pts: 10, wins: 1, losses: 0, settled: 1 };
-  if (s === "lost") return { pts: -2, wins: 0, losses: 1, settled: 1 };
-  return { pts: 0, wins: 0, losses: 0, settled: 0 };
+  if (s === "won") {
+    const basePts = isSureBet ? 150 : 100;
+    const profitBonus = profitTzs > 0 ? Math.min(2000, Math.round(profitTzs / 100)) : 0;
+    return { pts: basePts + profitBonus, wins: 1, losses: 0, settled: 1, profit: Math.max(0, Math.round(profitTzs)) };
+  }
+  if (s === "lost") return { pts: 10, wins: 0, losses: 1, settled: 1, profit: 0 };
+  return { pts: 0, wins: 0, losses: 0, settled: 0, profit: 0 };
 }
 
 async function settleSlip(slipId, result, slipMeta = null) {
@@ -2315,12 +2427,16 @@ async function settleSlip(slipId, result, slipMeta = null) {
     : (Array.isArray(matched?.matches) ? matched.matches : []);
   const totalOdds = Math.max(1.01, Number(matched?.totalOdds) || 1.5);
   const prevStatus = String(matched?.status || "pending").toLowerCase();
-  const prevT = statusScoreTuple(prevStatus);
-  const nextT = statusScoreTuple(cleanStatus);
+  const isSureBet = Boolean(matched?.isSureBet || matched?.isSlipOfDay || Number(matched?.confidence) >= 80);
+  const stakeNum = Math.max(0, Number(matched?.stakeTzs) || 0);
+  const estProfitTzs = stakeNum > 0 ? Math.round(stakeNum * Math.max(0, totalOdds - 1)) : 0;
+  const prevT = statusScoreTuple(prevStatus, { isSureBet, profitTzs: estProfitTzs });
+  const nextT = statusScoreTuple(cleanStatus, { isSureBet, profitTzs: estProfitTzs });
   const ptsDelta = nextT.pts - prevT.pts;
   const winsDelta = nextT.wins - prevT.wins;
   const lossesDelta = nextT.losses - prevT.losses;
   const slipsDelta = nextT.settled - prevT.settled;
+  const profitDelta = nextT.profit - prevT.profit;
 
   const updatedLegs = legs.map((l) => ({
     ...l,
@@ -2446,7 +2562,7 @@ async function settleSlip(slipId, result, slipMeta = null) {
 
     await Promise.all(writes);
 
-    // Update leaderboard points/wins/losses cleanly without resetting existing points
+    // Update leaderboard points/wins/losses/profit cleanly without resetting existing points
     if (ptsDelta !== 0 || winsDelta !== 0 || lossesDelta !== 0) {
       const targetUid = kind === "ai" ? GOLDEN_AI_UID : (matched?.uid || matched?.userId || fbAuth.currentUser.uid);
       const targetName = kind === "ai" ? GOLDEN_AI_NAME : (matched?.tipsterName || state.profile?.username || "Admin");
@@ -2456,17 +2572,28 @@ async function settleSlip(slipId, result, slipMeta = null) {
         const snap = await tx.get(lbRef);
         const ex = snap.exists() ? snap.data() || {} : {};
         const nextPts = Math.max(0, Math.round((Number(ex.points) || 0) + ptsDelta));
-        const nextWins = Math.max(0, Math.round((Number(ex.wins) || 0) + winsDelta));
+        const nextWeekly = Math.max(0, Math.round((Number(ex.weeklyPoints ?? ex.points) || 0) + ptsDelta));
+        const nextMonthly = Math.max(0, Math.round((Number(ex.monthlyPoints ?? ex.points) || 0) + ptsDelta));
+        const nextWins = Math.max(0, Math.round((Number(ex.totalWins ?? ex.wins) || 0) + winsDelta));
         const nextLosses = Math.max(0, Math.round((Number(ex.losses) || 0) + lossesDelta));
-        const nextSlips = Math.max(0, Math.round((Number(ex.slips) || 0) + slipsDelta));
+        const nextSlips = Math.max(nextWins + nextLosses, Math.round((Number(ex.totalSlips ?? ex.slips) || 0) + slipsDelta));
+        const nextProfit = Math.round((Number(ex.totalProfit) || 0) + profitDelta);
+        const winRate = computeEntryWinRate(nextWins, nextLosses, nextSlips, null);
         tx.set(lbRef, {
           uid: targetUid,
           username: String(ex.username || targetName).slice(0, 40),
-          ...(targetPhoto ? { photoURL: targetPhoto } : {}),
+          name: String(ex.name || ex.username || targetName).slice(0, 60),
+          ...(targetPhoto ? { photoURL: targetPhoto, avatar: targetPhoto } : {}),
           points: nextPts,
+          weeklyPoints: nextWeekly,
+          monthlyPoints: nextMonthly,
           wins: nextWins,
+          totalWins: nextWins,
           losses: nextLosses,
           slips: nextSlips,
+          totalSlips: nextSlips,
+          winRate,
+          totalProfit: nextProfit,
           isOnline: true,
           lastActive: serverTimestamp(),
           date: isoNow
@@ -2718,9 +2845,10 @@ function attachPublicListeners() {
     attachBattleListeners(state.activeBattleId);
   }
 
-  // Real-time Global Leaderboard listener (PC + Phone sync within seconds)
+  // Real-time Global Leaderboard listener (Top 50 — PC + Phone sync instantly)
+  startLeaderboardSlowTimer();
   onSnapshot(
-    query(collection(db, "leaderboard"), orderBy("points", "desc"), limit(20)),
+    query(collection(db, "leaderboard"), orderBy("points", "desc"), limit(50)),
     (snap) => {
       const rows = snap.docs
         .map((d) => normalizeFirestoreLeaderboardDoc(d.id, d.data() || {}))
@@ -2729,6 +2857,7 @@ function attachPublicListeners() {
       state.leaderboardSource = "global";
       state.leaderboardError = "";
       state.leaderboardLoading = false;
+      clearLeaderboardSlowTimer();
       markLiveSync();
       console.log("Firestore leaderboard sync:", state.leaderboard.length, "entries");
       if (state.route === "/ranks" || state.route === "/account") render();
@@ -2736,8 +2865,9 @@ function attachPublicListeners() {
     },
     (error) => {
       reportListenerError("leaderboard", error);
-      state.leaderboardError = "Leaderboard sync error: " + (error?.message || "permission denied");
+      state.leaderboardError = "No Internet - Check Connection - Tap to Retry";
       state.leaderboardLoading = false;
+      clearLeaderboardSlowTimer();
       if (state.route === "/ranks" || state.route === "/account") render();
       else renderRightPanel();
     }
@@ -3064,6 +3194,17 @@ const actions = {
   setLeaderboardFilter(filter) {
     state.leaderboardFilter = filter || "all";
     render();
+  },
+  setLeaderboardPeriod(period) {
+    state.leaderboardPeriod = ["week", "month", "all"].includes(period) ? period : "all";
+    render();
+  },
+  retryConnection() {
+    state.leaderboardError = "";
+    fetchGlobalLeaderboard();
+    refreshLive(true);
+    if (fbAuth?.currentUser) updatePresence(true);
+    showToast("Retrying live connection...");
   },
   openAiProfile() {
     state.modal = "ai-profile";
@@ -3997,7 +4138,12 @@ const actions = {
     }
     const username = state.profile?.name || state.user.displayName || state.user.username || state.user.uid;
     const totalOdds = Number(slip.totalOdds) > 1 ? Number(slip.totalOdds) : 1;
-    const points = Math.min(5000, Math.max(10, Math.round(totalOdds * 10)));
+    const stakeTzs = Math.max(0, Number(slip.stakeTzs) || 0);
+    const profitTzs = stakeTzs > 0 ? Math.round(stakeTzs * (totalOdds - 1)) : 0;
+    const isSureBet = Boolean(slip.isSureBet || slip.isSlipOfDay || Number(slip.confidence) >= 80);
+    const basePts = isSureBet ? 150 : 100;
+    const profitBonus = profitTzs > 0 ? Math.round(profitTzs / 100) : Math.round((totalOdds - 1) * 10);
+    const points = Math.min(5000, Math.max(basePts, basePts + profitBonus));
     state.mySlips = (state.mySlips || []).map((x) =>
       x.id === slip.id ? { ...x, status: "WON" } : x
     );
@@ -4013,7 +4159,7 @@ const actions = {
       return;
     }
     render();
-    const res = await syncUserProgressToFirestore({ addPoints: points, addWins: 1, addSlips: 0 });
+    const res = await syncUserProgressToFirestore({ addPoints: points, addWins: 1, addSlips: 1, addProfit: profitTzs });
     if (res.ok && fbAuth?.currentUser?.uid) {
       sendNotification(
         fbAuth.currentUser.uid,
@@ -4025,7 +4171,7 @@ const actions = {
     showToast(
       res.ok
         ? `WIN posted! ${username} earned +${points} pts globally.`
-        : `Cloud sync failed — please retry.`
+        : `No Internet - Check Connection - Tap to Retry`
     );
   },
   downloadPastedSlip(slip) {
@@ -5592,19 +5738,35 @@ function render() {
     const prevHeight = main.offsetHeight;
     if (prevHeight > 0) main.style.minHeight = `${prevHeight}px`;
     const frag = document.createDocumentFragment();
-    if (state.route === "/") renderHome(frag, state, actions);
-    else if (state.route === "/live") renderLive(frag, state, actions);
-    else if (state.route === "/paste-slip") renderPasteSlip(frag, state, actions);
-    else if (state.route === "/converter") renderConverter(frag, state, actions);
-    else if (state.route === "/ranks") renderTipsters(frag, state, actions);
-    else if (state.route === "/community") renderCommunity(frag, state, actions);
-    else if (state.route === "/battles") renderBattles(frag, state, actions);
-    else if (state.route === "/my-slips") renderMySlips(frag, state, actions);
-    else if (state.route === "/history") renderTipsHistory(frag, state, actions);
-    else if (state.route === "/compose") renderCompose(frag, state, actions);
-    else if (state.route === "/admin" || state.route === "/admin/system") renderAdminSystem(frag, state, actions);
-    else if (state.route === "/account") renderAccount(frag, state, actions);
-    else renderHome(frag, state, actions);
+    try {
+      if (state.route === "/") renderHome(frag, state, actions);
+      else if (state.route === "/live") renderLive(frag, state, actions);
+      else if (state.route === "/paste-slip") renderPasteSlip(frag, state, actions);
+      else if (state.route === "/converter") renderConverter(frag, state, actions);
+      else if (state.route === "/ranks") renderTipsters(frag, state, actions);
+      else if (state.route === "/community") renderCommunity(frag, state, actions);
+      else if (state.route === "/battles") renderBattles(frag, state, actions);
+      else if (state.route === "/my-slips") renderMySlips(frag, state, actions);
+      else if (state.route === "/history") renderTipsHistory(frag, state, actions);
+      else if (state.route === "/compose") renderCompose(frag, state, actions);
+      else if (state.route === "/admin" || state.route === "/admin/system") renderAdminSystem(frag, state, actions);
+      else if (state.route === "/account") renderAccount(frag, state, actions);
+      else renderHome(frag, state, actions);
+    } catch (renderErr) {
+      console.error("Render error on route " + state.route + ":", renderErr);
+      frag.textContent = "";
+      const errCard = el("div", { class: "card offline-retry-card" }, [
+        el("h3", { class: "card-title gold", text: "Unable to load this page" }),
+        el("p", { class: "sub", text: "Please check your connection and tap Retry to reload." }),
+        el("button", {
+          type: "button",
+          class: "btn btn-gold btn-sm",
+          text: "Tap to Retry",
+          onClick: () => actions.retryConnection()
+        })
+      ]);
+      frag.appendChild(errCard);
+    }
     // Atomic replace prevents #main-content from collapsing to 0px height and resetting scrollY
     main.replaceChildren(frag);
     main.style.minHeight = "";
@@ -5710,7 +5872,7 @@ function registerServiceWorker() {
     swReloading = true;
     window.location.reload();
   });
-  navigator.serviceWorker.register("/sw.js?v=goldenodds-web-v25").then((reg) => {
+  navigator.serviceWorker.register("/sw.js?v=goldenodds-web-v26").then((reg) => {
     if (reg.waiting && navigator.serviceWorker.controller) {
       showUpdateBanner(reg);
     }
