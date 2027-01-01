@@ -391,40 +391,82 @@ function formatRelativeSeen(ms) {
   return new Date(ms).toLocaleDateString();
 }
 
+function deriveDisplayName(obj) {
+  const raw = String(obj?.username || obj?.name || "").trim();
+  if (raw.length >= 2) return raw;
+  const email = String(obj?.email || "").trim();
+  if (email.includes("@")) return email.split("@")[0].slice(0, 30) || "Member";
+  return raw || "Member";
+}
+
 function getAllJoinedMembers(state) {
   const byId = new Map();
   const profiles = Array.isArray(state?.onlineProfiles) ? state.onlineProfiles : [];
   const lb = Array.isArray(state?.leaderboard) ? state.leaderboard : [];
+  const adminUsers = Array.isArray(state?.adminUsersList) ? state.adminUsersList : [];
 
   for (const p of profiles) {
     const id = String(p?.uid || p?.id || "").trim();
-    if (!id || id === GOLDEN_AI_UID || !p?.username) continue;
+    if (!id || id === GOLDEN_AI_UID) continue;
+    const uname = deriveDisplayName(p);
     byId.set(id, {
       uid: id,
-      username: String(p.username).trim(),
+      username: uname,
       photoURL: p.photoBase64 || p.photoURL || "",
       points: Math.max(0, Math.round(Number(p.points) || 0)),
       wins: Math.max(0, Math.round(Number(p.wins) || 0)),
       slips: Math.max(0, Math.round(Number(p.slips) || 0)),
       isOnline: p.isOnline !== false,
+      isAdmin: p.isAdmin === true || p.role === "admin",
+      joinedMs: parseTimeMs(p.createdAt),
       lastSeenMs: parseTimeMs(p.lastSeen) || parseTimeMs(p.lastActive) || parseTimeMs(p.updatedAt) || parseTimeMs(p.createdAt)
     });
   }
 
+  // Merge Android-registered users (visible to admins via /users listener)
+  for (const u of adminUsers) {
+    const id = String(u?.userId || u?.uid || u?.id || "").trim();
+    if (!id || id === GOLDEN_AI_UID) continue;
+    const uname = deriveDisplayName(u);
+    const uJoined = parseTimeMs(u.createdAt);
+    const uUpdated = parseTimeMs(u.updatedAt) || uJoined;
+    const prev = byId.get(id);
+    if (!prev) {
+      byId.set(id, {
+        uid: id,
+        username: uname,
+        photoURL: u.photoURL || "",
+        points: 0,
+        wins: 0,
+        slips: 0,
+        isOnline: false,
+        isAdmin: u.role === "admin" || u.role === "founder",
+        joinedMs: uJoined,
+        lastSeenMs: uUpdated
+      });
+    } else {
+      if (prev.username === "Member" && uname !== "Member") prev.username = uname;
+      if (!prev.joinedMs && uJoined) prev.joinedMs = uJoined;
+      prev.lastSeenMs = Math.max(prev.lastSeenMs || 0, uUpdated);
+    }
+  }
+
   for (const e of lb) {
     const id = String(e?.uid || e?.id || "").trim();
-    if (!id || id === GOLDEN_AI_UID || !e?.username) continue;
+    if (!id || id === GOLDEN_AI_UID) continue;
     const prev = byId.get(id);
     const eMs = parseTimeMs(e.lastActive) || parseTimeMs(e.date);
     if (!prev) {
       byId.set(id, {
         uid: id,
-        username: String(e.username).trim(),
+        username: deriveDisplayName(e),
         photoURL: e.photoBase64 || e.photoURL || "",
         points: Math.max(0, Math.round(Number(e.points) || 0)),
         wins: Math.max(0, Math.round(Number(e.wins) || 0)),
         slips: Math.max(0, Math.round(Number(e.slips) || 0)),
         isOnline: e.isOnline === true,
+        isAdmin: false,
+        joinedMs: eMs,
         lastSeenMs: eMs
       });
     } else {
@@ -439,7 +481,7 @@ function getAllJoinedMembers(state) {
     const aOn = a.isOnline && a.lastSeenMs > 0 && (Date.now() - a.lastSeenMs) < ONLINE_WINDOW_MS;
     const bOn = b.isOnline && b.lastSeenMs > 0 && (Date.now() - b.lastSeenMs) < ONLINE_WINDOW_MS;
     if (aOn !== bOn) return aOn ? -1 : 1;
-    return (b.lastSeenMs || 0) - (a.lastSeenMs || 0);
+    return (b.lastSeenMs || b.joinedMs || 0) - (a.lastSeenMs || a.joinedMs || 0);
   });
 }
 
@@ -464,7 +506,7 @@ export function renderOnlineNowSection(state, actions) {
   const totalJoined = allMembers.length;
   const meIncluded = Boolean(myUid) && onlineUsers.some((p) => p.uid === myUid);
   const othersCount = Math.max(0, meIncluded ? count - 1 : count);
-  const tooltip = `${count} people online now including you`;
+  const tooltip = `${count} online now · ${totalJoined} total joined`;
   const showAll = Boolean(state?.showAllMembers);
   const subExplain = state?.profilesError
     ? `Sync issue: ${state.profilesError}`
@@ -477,42 +519,40 @@ export function renderOnlineNowSection(state, actions) {
           : `${count} online right now · ${totalJoined} total joined`;
 
   const card = el("div", { class: "card", id: "online-now-card", title: tooltip }, [
-    el("div", { class: "row", style: { alignItems: "center", justifyContent: "space-between", marginBottom: "2px", gap: "8px" } }, [
+    el("div", { class: "row", style: { alignItems: "center", justifyContent: "space-between", marginBottom: "2px", gap: "8px", flexWrap: "wrap" } }, [
       el("div", { style: { display: "flex", alignItems: "center", gap: "6px", minWidth: 0 }, title: tooltip }, [
         el("span", { class: "online-dot-inline" }),
-        el("h3", { class: "card-title", style: { margin: 0, fontSize: "14px" }, text: `Online Now (${count})` })
+        el("h3", { class: "card-title", style: { margin: 0, fontSize: "14px" }, text: `Online (${count}) · Joined (${totalJoined})` })
       ]),
       el("div", { style: { display: "flex", alignItems: "center", gap: "6px" } }, [
-        totalJoined > 0
+        totalJoined > 0 && actions?.toggleAllMembers
           ? el("button", {
               type: "button",
               class: "btn btn-outline btn-sm",
               style: { fontSize: "11px", padding: "4px 8px" },
-              text: showAll ? `Online (${count})` : `All Joined (${totalJoined})`,
-              onClick: () => actions?.toggleAllMembers && actions.toggleAllMembers()
+              text: showAll ? "Show Less" : `View All (${totalJoined})`,
+              onClick: () => actions.toggleAllMembers()
             })
           : null,
         el("span", { class: count > 0 ? "badge badge-green" : "badge badge-muted", text: count > 0 ? "LIVE" : `${totalJoined} JOINED` })
       ])
     ]),
-    el("div", { class: "sub", style: { fontSize: "11px", marginBottom: (showAll ? totalJoined : count) > 0 ? "6px" : "0", color: state?.profilesError ? "var(--red)" : "" }, text: subExplain })
+    el("div", { class: "sub", style: { fontSize: "11px", marginBottom: totalJoined > 0 ? "6px" : "0", color: state?.profilesError ? "var(--red)" : "" }, text: subExplain })
   ]);
 
-  const displayList = showAll ? allMembers : (count > 0 ? onlineUsers : allMembers.slice(0, 8));
-  if (displayList.length === 0) {
+  if (allMembers.length === 0) {
     return card;
   }
 
-  if (!showAll && count === 0 && totalJoined > 0) {
-    card.appendChild(el("div", { class: "sub", style: { fontSize: "10.5px", fontWeight: "700", marginBottom: "4px", color: "var(--gold)" }, text: "Recently Joined Members:" }));
-  }
-
+  // Always show online users PLUS recently joined members (never hide people who joined just because you are online!)
+  const maxShown = showAll ? 100 : 12;
+  const displayList = allMembers.slice(0, maxShown);
   const strip = el("div", { class: "online-now-strip" });
-  displayList.slice(0, showAll ? 40 : 20).forEach((p) => {
+  displayList.forEach((p) => {
     const isMe = Boolean(myUid) && p.uid === myUid;
     const isOn = p.isOnline && p.lastSeenMs > 0 && (Date.now() - p.lastSeenMs) < ONLINE_WINDOW_MS;
     const label = `${p.username}${isMe ? " (You)" : ""}`;
-    const rel = isOn ? "Online" : formatRelativeSeen(p.lastSeenMs);
+    const rel = isOn ? "Online" : (p.lastSeenMs ? formatRelativeSeen(p.lastSeenMs) : (p.joinedMs ? `Joined ${formatRelativeSeen(p.joinedMs)}` : "Joined"));
     strip.appendChild(
       el("div", { class: "online-user-chip", title: `${label} — ${rel} · ${p.points} pts` }, [
         renderAvatarWithPresence(p.username, p.photoURL, 40, isOn),
@@ -522,6 +562,18 @@ export function renderOnlineNowSection(state, actions) {
     );
   });
   card.appendChild(strip);
+
+  if (totalJoined > maxShown && !showAll && actions?.toggleAllMembers) {
+    card.appendChild(
+      el("button", {
+        type: "button",
+        class: "btn btn-outline btn-sm",
+        style: { width: "100%", marginTop: "8px", fontSize: "11.5px" },
+        text: `Show all ${totalJoined} joined members`,
+        onClick: () => actions.toggleAllMembers()
+      })
+    );
+  }
   return card;
 }
 
@@ -2104,10 +2156,19 @@ export function renderMatchStatsModal(sheet, state, actions) {
 }
 
 export function renderLive(container, state, actions) {
+  const allMatchesList = Array.isArray(state.liveMatches) ? state.liveMatches : [];
+  const totalLiveNow = allMatchesList.filter((m) => isMatchInProgress(m)).length;
+
   container.appendChild(
     el("div", { class: "card card-gold" }, [
-      el("div", { class: "row" }, [
-        el("h2", { class: "section-title", text: "Live Stats" }),
+      el("div", { class: "row", style: { alignItems: "center", justifyContent: "space-between", gap: "8px", flexWrap: "wrap" } }, [
+        el("div", { style: { display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" } }, [
+          el("h2", { class: "section-title", style: { margin: 0 }, text: "Live Matches" }),
+          el("span", {
+            class: totalLiveNow > 0 ? "badge badge-red" : "badge badge-muted",
+            text: totalLiveNow > 0 ? `${totalLiveNow} LIVE · ${allMatchesList.length} Total` : `${allMatchesList.length} Total`
+          })
+        ]),
         el("button", { class: "btn btn-outline btn-sm", text: state.liveLoading ? "Loading..." : "Refresh", onClick: () => actions.refreshLive(true) })
       ]),
       el("div", { class: "tabs", style: { marginTop: "8px", marginBottom: "8px" } }, [
@@ -2125,12 +2186,12 @@ export function renderLive(container, state, actions) {
         class: "input",
         id: "live-search",
         type: "search",
-        placeholder: "Search team or league...",
+        placeholder: "Search any team, league, or country...",
         value: state.liveSearch,
         style: { marginBottom: "6px" },
         onInput: (e) => actions.setLiveSearch(e.target.value)
       }),
-      el("div", { class: "sub", text: state.liveUpdatedAt ? `Updated ${fmtDate(state.liveUpdatedAt)}${state.liveOffline ? " · Offline Cache" : " · Auto-refresh 60s"}` : "Loading live matches..." })
+      el("div", { class: "sub", text: state.liveUpdatedAt ? `Updated ${fmtDate(state.liveUpdatedAt)}${state.liveOffline ? " · Offline Cache" : " · All ESPN Soccer · Auto-refresh 60s"}` : "Loading all live soccer matches..." })
     ])
   );
 
@@ -2138,8 +2199,20 @@ export function renderLive(container, state, actions) {
     container.appendChild(el("div", { class: "offline-banner", text: "Offline — showing cached live fixtures" }));
   }
 
-  const allGroups = groupMatchesByLeague(state.liveMatches);
-  const pillNames = ["All", ...allGroups.map((g) => g.league).filter((l) => !MORE_AFRICA_LEAGUES.includes(l))];
+  // Sort leagues so leagues with active LIVE games always appear first at the top
+  const rawGroups = groupMatchesByLeague(allMatchesList);
+  const allGroups = [...rawGroups].sort((a, b) => {
+    const aLive = a.matches.filter((m) => isMatchInProgress(m)).length;
+    const bLive = b.matches.filter((m) => isMatchInProgress(m)).length;
+    if (aLive !== bLive) return bLive - aLive;
+    return 0;
+  });
+
+  const pillNames = ["All"];
+  if (totalLiveNow > 0) pillNames.push("Live Only");
+  allGroups.forEach((g) => {
+    if (!MORE_AFRICA_LEAGUES.includes(g.league)) pillNames.push(g.league);
+  });
   if (allGroups.some((g) => MORE_AFRICA_LEAGUES.includes(g.league))) pillNames.push("More Africa");
 
   container.appendChild(
@@ -2149,7 +2222,9 @@ export function renderLive(container, state, actions) {
       pillNames.map((name) =>
         el("button", {
           class: "pill" + (state.liveLeagueFilter === name ? " active" : ""),
-          text: name === "Tanzania Premier League" ? "TZ Tanzania" : name,
+          text: name === "Live Only"
+            ? `LIVE (${totalLiveNow})`
+            : (name === "Tanzania Premier League" ? "TZ Tanzania" : name),
           onClick: () => actions.setLiveLeague(name)
         })
       )
@@ -2159,26 +2234,33 @@ export function renderLive(container, state, actions) {
   const q = state.liveSearch.trim().toLowerCase();
   const filteredGroups = allGroups
     .filter((g) => {
-      if (state.liveLeagueFilter === "All") return true;
+      if (state.liveLeagueFilter === "All" || state.liveLeagueFilter === "Live Only") return true;
       if (state.liveLeagueFilter === "More Africa") return MORE_AFRICA_LEAGUES.includes(g.league);
       return g.league === state.liveLeagueFilter;
     })
     .map((g) => ({
       ...g,
-      matches: g.matches.filter((m) => !q || `${m.homeName} ${m.awayName} ${m.leagueName}`.toLowerCase().includes(q))
+      matches: g.matches.filter((m) => {
+        if (state.liveLeagueFilter === "Live Only" && !isMatchInProgress(m)) return false;
+        return !q || `${m.homeName} ${m.awayName} ${m.leagueName}`.toLowerCase().includes(q);
+      })
     }))
     .filter((g) => g.matches.length > 0);
 
   if (filteredGroups.length === 0) {
-    container.appendChild(el("div", { class: "card" }, [el("p", { class: "sub", text: state.liveLoading ? "Fetching matches..." : "No matches found for this filter." })]));
+    container.appendChild(el("div", { class: "card" }, [el("p", { class: "sub", text: state.liveLoading ? "Fetching all ESPN matches..." : (state.liveLeagueFilter === "Live Only" ? "No matches are currently in play right now." : "No matches found for this filter.") })]));
     return;
   }
 
   filteredGroups.forEach((g) => {
+    const gLive = g.matches.filter((m) => isMatchInProgress(m)).length;
     const card = el("div", { class: "card" }, [
-      el("div", { class: "row" }, [
-        el("h3", { class: "card-title gold", text: g.league === "Tanzania Premier League" ? "TZ Tanzania Premier League" : g.league }),
-        el("span", { class: "badge badge-muted", text: `${g.matches.length}` })
+      el("div", { class: "row", style: { alignItems: "center" } }, [
+        el("h3", { class: "card-title gold", style: { margin: 0 }, text: g.league === "Tanzania Premier League" ? "TZ Tanzania Premier League" : g.league }),
+        el("div", { style: { display: "flex", gap: "6px", alignItems: "center" } }, [
+          gLive > 0 ? el("span", { class: "badge badge-red", text: `${gLive} LIVE` }) : null,
+          el("span", { class: "badge badge-muted", text: `${g.matches.length}` })
+        ])
       ])
     ]);
     g.matches.forEach((m) => card.appendChild(renderMatchRow(m, state, actions, false)));
@@ -2909,8 +2991,8 @@ export function renderTipsters(container, state, actions) {
         ? `You beat Golden AI by ${Math.abs(gap)} pts!`
         : "You are tied with Golden AI!";
 
-  // Real-time Online Now strip on Leaderboard too
-  container.appendChild(renderOnlineNowSection(state));
+  // Real-time Online Now & Joined Members strip on Leaderboard too
+  container.appendChild(renderOnlineNowSection(state, actions));
 
   // Build online lookup map by uid & lowercase username
   const onlineById = new Map();

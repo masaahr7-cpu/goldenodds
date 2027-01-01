@@ -119,6 +119,7 @@ let publicListenersAttached = false;
 
 const AI_SLIPS_LOCAL_KEY = "goldenodds_ai_slips";
 const DAILY_SLIPS_LOCAL_KEY = "goldenodds_daily_slips_v1";
+const ADMIN_SLIPS_LOCAL_KEY = "goldenodds_admin_slips_v1";
 const WON_SLIPS_LOCAL_KEY = "goldenodds_won_slips";
 
 function cleanPhotoUrl(raw) {
@@ -127,6 +128,50 @@ function cleanPhotoUrl(raw) {
   if (s === GOLDEN_AI_AVATAR) return s;
   if (!s.startsWith("https://")) return "";
   return s;
+}
+
+function slipStatusRank(st) {
+  const s = String(st || "pending").toLowerCase();
+  if (s === "won" || s === "lost" || s === "void") return 2;
+  return 1;
+}
+
+function hasSlipLegs(s) {
+  return Boolean(s && ((Array.isArray(s.matches) && s.matches.length > 0) || (Array.isArray(s.legs) && s.legs.length > 0)));
+}
+
+function mergeSlipArchives(existingList, incomingList, maxCount = 500) {
+  const byKey = new Map();
+  const add = (raw) => {
+    if (!raw || (!raw.id && !raw.date)) return;
+    const isAdminDoc = raw.type === "admin" || raw._kind === "admin" || String(raw.id || "").endsWith("_admin");
+    const kind = isAdminDoc ? "admin" : "ai";
+    const dateKey = String(raw.date || raw._date || raw.id || "").replace(/_admin$/, "").slice(0, 10);
+    const key = dateKey && /^\d{4}-\d{2}-\d{2}$/.test(dateKey) ? `${kind}_${dateKey}` : String(raw.id || `${kind}_${dateKey}`);
+    const prev = byKey.get(key);
+    if (!prev) {
+      byKey.set(key, raw);
+      return;
+    }
+    const prevRank = slipStatusRank(prev.status);
+    const nextRank = slipStatusRank(raw.status);
+    // Never revert a settled slip back to pending, and preserve richer legs/metadata
+    const winner = nextRank >= prevRank ? { ...prev, ...raw } : { ...raw, ...prev };
+    const prevLegs = Array.isArray(prev.legs) ? prev.legs : (Array.isArray(prev.matches) ? prev.matches : []);
+    const nextLegs = Array.isArray(raw.legs) ? raw.legs : (Array.isArray(raw.matches) ? raw.matches : []);
+    if (prevLegs.length > nextLegs.length) {
+      winner.legs = prevLegs;
+      if (kind === "ai" && !Array.isArray(winner.matches)) winner.matches = prevLegs;
+    }
+    if (!winner.bookingCode) winner.bookingCode = prev.bookingCode || raw.bookingCode || "";
+    if (!winner.settledAt && prev.settledAt) winner.settledAt = prev.settledAt;
+    byKey.set(key, winner);
+  };
+  (Array.isArray(existingList) ? existingList : []).forEach(add);
+  (Array.isArray(incomingList) ? incomingList : []).forEach(add);
+  return Array.from(byKey.values())
+    .sort((a, b) => String(b.date || b._date || b.id || "").localeCompare(String(a.date || a._date || a.id || "")))
+    .slice(0, maxCount);
 }
 
 function loadLocalDailySlips() {
@@ -139,17 +184,30 @@ function loadLocalDailySlips() {
 }
 
 function saveLocalDailySlips(list) {
-  const clean = (Array.isArray(list) ? list : [])
-    .filter((s) => s && (s.id || s.date))
-    .slice(0, 120);
+  const existing = loadLocalDailySlips();
+  const merged = mergeSlipArchives(existing, list, 500);
   try {
-    localStorage.setItem(DAILY_SLIPS_LOCAL_KEY, JSON.stringify(clean));
+    localStorage.setItem(DAILY_SLIPS_LOCAL_KEY, JSON.stringify(merged));
   } catch {}
-  return clean;
+  return merged;
 }
 
-function hasSlipLegs(s) {
-  return Boolean(s && ((Array.isArray(s.matches) && s.matches.length > 0) || (Array.isArray(s.legs) && s.legs.length > 0)));
+function loadLocalAdminSlips() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(ADMIN_SLIPS_LOCAL_KEY) || "[]");
+    return Array.isArray(raw) ? raw.filter((s) => s && (s.id || s.date)) : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveLocalAdminSlips(list) {
+  const existing = loadLocalAdminSlips();
+  const merged = mergeSlipArchives(existing, list, 500);
+  try {
+    localStorage.setItem(ADMIN_SLIPS_LOCAL_KEY, JSON.stringify(merged));
+  } catch {}
+  return merged;
 }
 
 function loadLocalAiSlips() {
@@ -162,14 +220,13 @@ function loadLocalAiSlips() {
 }
 
 function saveLocalAiSlips(list) {
-  const clean = (Array.isArray(list) ? list : [])
-    .filter((s) => s && s.date && hasSlipLegs(s))
-    .sort((a, b) => String(b.date).localeCompare(String(a.date)))
-    .slice(0, 60);
+  const existing = loadLocalAiSlips();
+  const incoming = (Array.isArray(list) ? list : []).filter((s) => s && s.date && hasSlipLegs(s));
+  const merged = mergeSlipArchives(existing, incoming, 500);
   try {
-    localStorage.setItem(AI_SLIPS_LOCAL_KEY, JSON.stringify(clean));
+    localStorage.setItem(AI_SLIPS_LOCAL_KEY, JSON.stringify(merged));
   } catch {}
-  return clean;
+  return merged;
 }
 
 function loadLocalWonSlips() {
@@ -302,7 +359,8 @@ async function syncFirebaseProfileAndLeaderboard(fbUser, methodOverride = "") {
   if (!db || !fbUser?.uid) return null;
   const uid = fbUser.uid;
   const authMethod = methodOverride || detectAuthMethod(fbUser);
-  const username = deriveAuthUsername(fbUser);
+  const rawUname = deriveAuthUsername(fbUser);
+  const username = (rawUname && rawUname.trim().length >= 2 ? rawUname.trim() : "Player").slice(0, 40);
   const email = fbUser.email || "";
   const phone = fbUser.phoneNumber || "";
   const photoURL = cleanPhotoUrl(fbUser.photoURL || "");
@@ -1283,13 +1341,14 @@ const state = {
   publicSlips: [],
   publicSlipsLoading: true,
   lastSyncAt: 0,
-  appVersion: "goldenodds-web-v24",
+  appVersion: "goldenodds-web-v25",
   archiveExpanded: false,
   historyTab: "all",
   historyStatusFilter: "all",
   historySearch: "",
   expandedHistoryIds: [],
-  adminSlipsList: [],
+  adminSlipsList: loadLocalAdminSlips(),
+  adminUsersList: [],
   notifyAdminTipEnabled: localStorage.getItem("go_notify_admin_tip") === "1",
   followedMatchIds: (() => {
     try { return JSON.parse(localStorage.getItem("go_followed_matches") || "[]"); } catch { return []; }
@@ -1425,6 +1484,7 @@ const state = {
 
 let userUnsubs = [];
 let adminRequestsUnsub = null;
+let adminUsersUnsub = null;
 let matchChatUnsub = null;
 let battleSlipsUnsub = null;
 let battleChatUnsub = null;
@@ -1659,6 +1719,7 @@ async function ensureAndSettleGoldenAiSlip(forceRegenerate = false) {
   let fromHistory = (state.aiHistorySlips || []).find((s) => s.date === dateKey);
 
   // Critical anti-overwrite guard: check Firestore directly before generating a new AI slip for today!
+  let cloudCheckFailed = false;
   if (!forceRegenerate && !fromDaily && db) {
     try {
       const [dSnap, aSnap] = await Promise.all([
@@ -1670,7 +1731,9 @@ async function ensureAndSettleGoldenAiSlip(forceRegenerate = false) {
       } else if (aSnap.exists()) {
         fromHistory = { date: aSnap.id, ...aSnap.data({ serverTimestamps: "estimate" }) };
       }
-    } catch {}
+    } catch {
+      cloudCheckFailed = true;
+    }
   }
 
   const existingToday = fromDaily || fromHistory || (state.aiSlip && state.aiSlip.date === dateKey && !state.aiSlip.isYesterday ? state.aiSlip : null);
@@ -1679,7 +1742,7 @@ async function ensureAndSettleGoldenAiSlip(forceRegenerate = false) {
   if (active && !forceRegenerate) {
     state.aiSlip = active;
     upsertAiSlipInHistory(active);
-  } else if ((!active || forceRegenerate) && state.liveMatches.length > 0) {
+  } else if ((!active && !cloudCheckFailed || forceRegenerate) && state.liveMatches.length > 0) {
     // Only auto-generate when today's slip truly doesn't exist in cloud/cache, or admin clicked Regenerate
     const picked = pickDailyGoldenAiSlip(state.liveMatches, dateKey);
     if (picked) {
@@ -1811,27 +1874,52 @@ function detachAdminRequestsListener() {
     try { adminRequestsUnsub(); } catch {}
     adminRequestsUnsub = null;
   }
+  if (adminUsersUnsub) {
+    try { adminUsersUnsub(); } catch {}
+    adminUsersUnsub = null;
+  }
 }
 
 function syncAdminRequestsListener() {
   if (!db || !isCurrentUserAdmin()) {
     detachAdminRequestsListener();
     state.adminRequests = [];
+    state.adminUsersList = [];
     return;
   }
-  if (adminRequestsUnsub) return;
-  adminRequestsUnsub = onSnapshot(
-    collection(db, "adminRequests"),
-    (snap) => {
-      state.adminRequests = snap.docs
-        .map((d) => ({ id: d.id, uid: d.id, ...d.data() }))
-        .sort((a, b) => (b.createdAt?.toMillis?.() || 0) - (a.createdAt?.toMillis?.() || 0));
-      if (state.route === "/admin" || state.route === "/admin/system") render();
-    },
-    (error) => {
-      console.error("Firestore adminRequests listener failed: " + (error?.message || error));
-    }
-  );
+  if (!adminRequestsUnsub) {
+    adminRequestsUnsub = onSnapshot(
+      collection(db, "adminRequests"),
+      (snap) => {
+        state.adminRequests = snap.docs
+          .map((d) => ({ id: d.id, uid: d.id, ...d.data() }))
+          .sort((a, b) => (b.createdAt?.toMillis?.() || 0) - (a.createdAt?.toMillis?.() || 0));
+        if (state.route === "/admin" || state.route === "/admin/system") render();
+      },
+      (error) => {
+        console.error("Firestore adminRequests listener failed: " + (error?.message || error));
+      }
+    );
+  }
+  // Admin also listens to /users so Android-registered members appear even before they open Web
+  if (!adminUsersUnsub) {
+    adminUsersUnsub = onSnapshot(
+      collection(db, "users"),
+      (snap) => {
+        state.adminUsersList = snap.docs.map((d) => ({
+          id: d.id,
+          uid: d.id,
+          ...d.data({ serverTimestamps: "estimate" })
+        }));
+        console.log("ADMIN USERS SYNCED:", state.adminUsersList.length);
+        if (state.route === "/" || state.route === "/ranks" || state.route === "/account" || state.route === "/admin" || state.route === "/admin/system") render();
+        else renderRightPanel();
+      },
+      (error) => {
+        console.warn("adminUsers listener skipped:", error?.message || error);
+      }
+    );
+  }
 }
 
 function clearUserListeners() {
@@ -2497,18 +2585,18 @@ function attachPublicListeners() {
     collection(db, "dailySlips"),
     (snap) => {
       const docs = snap.docs.map((d) => ({ id: d.id, ...d.data({ serverTimestamps: "estimate" }) }));
-      state.dailySlipsList = saveLocalDailySlips(docs);
+      state.dailySlipsList = saveLocalDailySlips(docs.length > 0 ? docs : state.dailySlipsList);
       state.dailySlipsLoaded = true;
       const todayKey = currentAiSlipDateKey();
-      const adminDoc = docs.find((d) => d.id === `${todayKey}_admin` || (d.type === "admin" && d.date === todayKey)) || null;
-      state.dailyAdminSlip = adminDoc;
+      const adminDoc = state.dailySlipsList.find((d) => d.id === `${todayKey}_admin` || (d.type === "admin" && d.date === todayKey)) || null;
+      state.dailyAdminSlip = adminDoc || state.dailyAdminSlip;
 
-      const aiToday = docs.find((d) => d.id === todayKey || (d.type === "ai" && d.date === todayKey));
+      const aiToday = state.dailySlipsList.find((d) => d.id === todayKey || (d.type === "ai" && d.date === todayKey));
       if (aiToday) {
         const normalized = normalizeDailyAiPayload(aiToday, todayKey);
         state.aiSlip = normalized;
         upsertAiSlipInHistory(normalized);
-      } else if (state.liveMatches.length > 0) {
+      } else if (state.liveMatches.length > 0 && !snap.metadata?.fromCache) {
         ensureAndSettleGoldenAiSlip(false);
       } else {
         const fallbackPrev = getLatestPreviousAiSlip(todayKey);
@@ -2526,11 +2614,12 @@ function attachPublicListeners() {
     }
   );
 
-  // Real-time Admin Daily Slips archive listener
+  // Real-time Admin Daily Slips archive listener (merge-only, 1 year window)
   onSnapshot(
-    query(collection(db, "adminSlips"), orderBy("date", "desc"), limit(60)),
+    query(collection(db, "adminSlips"), orderBy("date", "desc"), limit(365)),
     (snap) => {
-      state.adminSlipsList = snap.docs.map((d) => ({ id: `${d.id}_admin`, date: d.id, type: "admin", ...d.data({ serverTimestamps: "estimate" }) }));
+      const docs = snap.docs.map((d) => ({ id: `${d.id}_admin`, date: d.id, type: "admin", ...d.data({ serverTimestamps: "estimate" }) }));
+      state.adminSlipsList = saveLocalAdminSlips(docs.length > 0 ? docs : state.adminSlipsList);
       const todayKey = currentAiSlipDateKey();
       const adminToday = state.adminSlipsList.find((d) => d.date === todayKey);
       if (adminToday) state.dailyAdminSlip = adminToday;
@@ -2654,15 +2743,15 @@ function attachPublicListeners() {
     }
   );
 
-  // Golden AI Daily Slips listener
+  // Golden AI Daily Slips listener (merge-only, 1 year window)
   onSnapshot(
-    query(collection(db, "aiSlips"), orderBy("date", "desc"), limit(60)),
+    query(collection(db, "aiSlips"), orderBy("date", "desc"), limit(365)),
     (snap) => {
       const docs = snap.docs.map((d) => ({ date: d.id, type: "ai", ...d.data({ serverTimestamps: "estimate" }) }));
       if (docs.length > 0) {
         state.aiHistorySlips = saveLocalAiSlips(docs);
         const todayKey = currentAiSlipDateKey();
-        const matchToday = docs.find((s) => s.date === todayKey);
+        const matchToday = state.aiHistorySlips.find((s) => s.date === todayKey);
         if (matchToday) state.aiSlip = matchToday;
         markLiveSync();
         autoSettlePastDailySlips();
@@ -5621,7 +5710,7 @@ function registerServiceWorker() {
     swReloading = true;
     window.location.reload();
   });
-  navigator.serviceWorker.register("/sw.js?v=goldenodds-web-v24").then((reg) => {
+  navigator.serviceWorker.register("/sw.js?v=goldenodds-web-v25").then((reg) => {
     if (reg.waiting && navigator.serviceWorker.controller) {
       showUpdateBanner(reg);
     }

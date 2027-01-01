@@ -13,17 +13,64 @@ export const ESPN_LEAGUES = [
   ["ger.1", "Bundesliga"],
   ["fra.1", "Ligue 1"],
   ["uefa.champions", "Champions League"],
+  ["uefa.europa", "Europa League"],
+  ["uefa.europa.conf", "Conference League"],
   ["tan.1", "Tanzania"],
   ["ken.1", "Kenya"],
   ["rsa.1", "South Africa"],
-  ["uefa.europa", "Europa League"],
+  ["egy.1", "Egypt"],
+  ["mar.1", "Morocco"],
+  ["nga.1", "Nigeria"],
+  ["gha.1", "Ghana"],
+  ["alg.1", "Algeria"],
+  ["tun.1", "Tunisia"],
+  ["caf.champions", "CAF Champions"],
+  ["caf.confed", "CAF Confederation"],
+  ["caf.nations", "AFCON"],
+  ["eng.2", "Championship"],
+  ["eng.3", "League One"],
+  ["eng.4", "League Two"],
+  ["eng.fa", "FA Cup"],
+  ["eng.league_cup", "EFL Cup"],
+  ["esp.2", "La Liga 2"],
+  ["esp.copa_del_rey", "Copa del Rey"],
+  ["ita.2", "Serie B"],
+  ["ita.coppa_italia", "Coppa Italia"],
+  ["ger.2", "2. Bundesliga"],
+  ["ger.dfb_pokal", "DFB Pokal"],
+  ["fra.2", "Ligue 2"],
+  ["fra.coupe_de_france", "Coupe de France"],
   ["ned.1", "Eredivisie"],
   ["por.1", "Primeira Liga"],
   ["tur.1", "Super Lig"],
-  ["caf.champions", "CAF Champions"],
-  ["caf.confed", "CAF Confederation"],
-  ["egy.1", "Egypt"],
-  ["mar.1", "Morocco"]
+  ["bel.1", "Pro League"],
+  ["sco.1", "Scottish Premiership"],
+  ["gre.1", "Greece Super League"],
+  ["aut.1", "Austria Bundesliga"],
+  ["sui.1", "Switzerland Super League"],
+  ["den.1", "Denmark Superliga"],
+  ["swe.1", "Sweden Allsvenskan"],
+  ["nor.1", "Norway Eliteserien"],
+  ["pol.1", "Poland Ekstraklasa"],
+  ["rus.1", "Russian Premier"],
+  ["ukr.1", "Ukraine Premier"],
+  ["usa.1", "MLS"],
+  ["mex.1", "Liga MX"],
+  ["bra.1", "Brazil Serie A"],
+  ["arg.1", "Argentina Primera"],
+  ["col.1", "Colombia Primera"],
+  ["conmebol.libertadores", "Copa Libertadores"],
+  ["conmebol.sudamericana", "Copa Sudamericana"],
+  ["ksa.1", "Saudi Pro League"],
+  ["jpn.1", "J1 League"],
+  ["aus.1", "A-League"],
+  ["chn.1", "Chinese Super League"],
+  ["ind.1", "Indian Super League"],
+  ["fifa.friendly", "Int'l Friendly"],
+  ["uefa.nations", "Nations League"],
+  ["eng.w.1", "WSL (Women)"],
+  ["esp.w.1", "Liga F (Women)"],
+  ["usa.nwsl", "NWSL (Women)"]
 ];
 
 export const HOME_LEAGUE_OPTIONS = [
@@ -93,6 +140,32 @@ function extractEspnStats(teamObj) {
   return map;
 }
 
+const SLUG_LABELS = new Map(ESPN_LEAGUES);
+
+function resolveEventLeague(ev, comp, json, fallbackSlug, fallbackLabel) {
+  const evLeague = ev?.league || comp?.league || null;
+  const rawSlug = String(
+    evLeague?.slug ||
+    evLeague?.abbreviation ||
+    (fallbackSlug && fallbackSlug !== "all" ? fallbackSlug : "") ||
+    json?.leagues?.[0]?.slug ||
+    "football"
+  ).trim().toLowerCase();
+  const known = SLUG_LABELS.get(rawSlug);
+  const rawName = String(
+    known ||
+    evLeague?.name ||
+    evLeague?.shortName ||
+    (fallbackLabel && fallbackLabel !== "All" ? fallbackLabel : "") ||
+    json?.leagues?.[0]?.name ||
+    "Football"
+  ).trim();
+  return {
+    slug: rawSlug || fallbackSlug || "football",
+    label: normalizeLeagueLabel(rawName)
+  };
+}
+
 export function parseEspnScoreboard(json, slug, leagueLabel) {
   const events = Array.isArray(json?.events) ? json.events : [];
   return events
@@ -100,6 +173,7 @@ export function parseEspnScoreboard(json, slug, leagueLabel) {
       const comp = ev?.competitions?.[0];
       const competitors = Array.isArray(comp?.competitors) ? comp.competitors : [];
       if (competitors.length < 2) return null;
+      const { slug: resolvedSlug, label: resolvedLabel } = resolveEventLeague(ev, comp, json, slug, leagueLabel);
       const homeObj = competitors.find((c) => c.homeAway === "home") || competitors[0];
       const awayObj = competitors.find((c) => c.homeAway === "away") || competitors[1];
       const st = ev?.status?.type?.state || "pre";
@@ -129,7 +203,7 @@ export function parseEspnScoreboard(json, slug, leagueLabel) {
         saves: pair("saves")
       };
 
-      const id = `feed_${slug}_${ev.id}`;
+      const id = `feed_${resolvedSlug}_${ev.id}`;
       const minute =
         isHt
           ? "HT"
@@ -145,9 +219,9 @@ export function parseEspnScoreboard(json, slug, leagueLabel) {
         fixtureId: id,
         eventId: String(ev.id || ""),
         source: "espn",
-        leagueSlug: slug,
-        league: leagueLabel,
-        leagueName: leagueLabel,
+        leagueSlug: resolvedSlug,
+        league: resolvedLabel,
+        leagueName: resolvedLabel,
         homeTeam,
         awayTeam,
         homeName: homeTeam,
@@ -161,7 +235,7 @@ export function parseEspnScoreboard(json, slug, leagueLabel) {
         minute,
         date: dateIso,
         kickoffEat: eatKickoffLabel(dateIso),
-        odds: buildEstimatedOdds(homeTeam, awayTeam, leagueLabel),
+        odds: buildEstimatedOdds(homeTeam, awayTeam, resolvedLabel),
         stats,
         isManualTanzania: false
       };
@@ -233,26 +307,68 @@ function writeLocalCache(isoDate, matches, source) {
   return payload;
 }
 
+function dedupeMatches(list) {
+  const byKey = new Map();
+  for (const m of list) {
+    if (!m) continue;
+    const key = m.eventId
+      ? `ev_${m.eventId}`
+      : `${String(m.homeName || "").toLowerCase()}|${String(m.awayName || "").toLowerCase()}|${m.date || ""}`;
+    const prev = byKey.get(key);
+    if (!prev) {
+      byKey.set(key, m);
+      continue;
+    }
+    // Prefer richer league label (not generic "Football") and LIVE status / populated scores
+    const prevScore = (prev.status === "LIVE" ? 4 : 0) + (prev.homeScore !== null ? 2 : 0) + (prev.leagueName !== "Football" ? 1 : 0);
+    const nextScore = (m.status === "LIVE" ? 4 : 0) + (m.homeScore !== null ? 2 : 0) + (m.leagueName !== "Football" ? 1 : 0);
+    if (nextScore >= prevScore) byKey.set(key, m);
+  }
+  return Array.from(byKey.values());
+}
+
 async function fetchFromEspn(compactDate) {
   const results = [];
   let okCount = 0;
-  await Promise.all(
-    ESPN_LEAGUES.map(async ([slug, label]) => {
-      try {
-        const res = await fetch(
-          `https://site.api.espn.com/apis/site/v2/sports/soccer/${slug}/scoreboard?dates=${compactDate}`,
-          { headers: { Accept: "application/json" } }
-        );
-        if (!res.ok) return;
-        const json = await res.json();
+
+  // 1. Fetch ESPN's global ALL-soccer scoreboard first (captures every worldwide league, cup, friendly & lower tier)
+  const allPromise = (async () => {
+    try {
+      const res = await fetch(
+        `https://site.api.espn.com/apis/site/v2/sports/soccer/all/scoreboard?dates=${compactDate}&limit=500`,
+        { headers: { Accept: "application/json" } }
+      );
+      if (!res.ok) return;
+      const json = await res.json();
+      const parsed = parseEspnScoreboard(json, "all", "All");
+      if (parsed.length > 0) {
         okCount += 1;
-        results.push(...parseEspnScoreboard(json, slug, label));
-      } catch {
-        // Ignore individual unreachable leagues
+        results.push(...parsed);
       }
-    })
-  );
-  return { ok: okCount > 0 && results.length > 0, okCount, matches: results };
+    } catch {
+      // Fall back smoothly to per-league fetches below
+    }
+  })();
+
+  // 2. Also query regional/major leagues in parallel (guarantees East/African & key leagues that /all sometimes omits)
+  const leaguePromises = ESPN_LEAGUES.map(async ([slug, label]) => {
+    try {
+      const res = await fetch(
+        `https://site.api.espn.com/apis/site/v2/sports/soccer/${slug}/scoreboard?dates=${compactDate}&limit=100`,
+        { headers: { Accept: "application/json" } }
+      );
+      if (!res.ok) return;
+      const json = await res.json();
+      okCount += 1;
+      results.push(...parseEspnScoreboard(json, slug, label));
+    } catch {
+      // Ignore individual unreachable leagues
+    }
+  });
+
+  await Promise.all([allPromise, ...leaguePromises]);
+  const deduped = dedupeMatches(results);
+  return { ok: okCount > 0 && deduped.length > 0, okCount, matches: deduped };
 }
 
 async function fetchFromApiFootball(isoDate) {
@@ -452,7 +568,7 @@ export async function getLiveScores({
             date: isoDate,
             source,
             updatedAtMs: payload.updatedAt,
-            matches: chosenMatches.slice(0, 80)
+            matches: chosenMatches.slice(0, 120)
           },
           { merge: true }
         );

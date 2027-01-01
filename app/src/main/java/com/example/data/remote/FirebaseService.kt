@@ -371,12 +371,21 @@ class FirebaseService(private val context: Context) {
             val name = (data["name"] as? String)?.ifBlank { displayName } ?: displayName
             val bookie = (data["defaultBookie"] as? String)?.ifBlank { defaultBookie } ?: defaultBookie
             val avatar = (data["avatar"] as? String)?.ifBlank { initials(name) } ?: initials(name)
+            val resolvedEmail = (data["email"] as? String) ?: email.orEmpty()
+            val resolvedPhone = (data["phone"] as? String) ?: phone.orEmpty()
+            upsertPublicProfile(
+                uid = sanitizeId(uid),
+                username = name,
+                email = resolvedEmail.ifBlank { null },
+                phone = resolvedPhone.ifBlank { null },
+                isNew = false
+            )
             Result.success(
                 ProfileEntity(
                     id = uid,
                     name = name,
-                    email = (data["email"] as? String) ?: email.orEmpty(),
-                    phone = (data["phone"] as? String) ?: phone.orEmpty(),
+                    email = resolvedEmail,
+                    phone = resolvedPhone,
                     role = role,
                     avatar = avatar,
                     is18Confirmed = (data["is18"] as? Boolean) ?: true,
@@ -402,6 +411,13 @@ class FirebaseService(private val context: Context) {
                 )
             )
             docRef.set(payload).await()
+            upsertPublicProfile(
+                uid = sanitizeId(uid),
+                username = cleanName,
+                email = email,
+                phone = phone,
+                isNew = true
+            )
             Result.success(
                 ProfileEntity(
                     id = uid,
@@ -420,6 +436,50 @@ class FirebaseService(private val context: Context) {
     } catch (e: Exception) {
         handleFirestoreError(e, OperationType.WRITE, "users/$uid")
         Result.failure(e)
+    }
+
+    /**
+     * Mirrors non-sensitive public profile fields into /profiles/{uid} so Android members
+     * appear live in Web's Online Now & All Joined Members feed.
+     */
+    private suspend fun upsertPublicProfile(
+        uid: String,
+        username: String,
+        email: String?,
+        phone: String?,
+        isNew: Boolean
+    ) {
+        try {
+            val safeName = username.trim().let { if (it.length >= 2) it else "Player" }.take(40)
+            val authMethod = when {
+                !phone.isNullOrBlank() && email.isNullOrBlank() -> "phone"
+                else -> "google"
+            }
+            val pub = mutableMapOf<String, Any>(
+                "uid" to uid,
+                "username" to safeName,
+                "authMethod" to authMethod,
+                "isOnline" to true,
+                "lastSeen" to FieldValue.serverTimestamp(),
+                "lastActive" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (!email.isNullOrBlank()) pub["email"] = email.take(120)
+            if (!phone.isNullOrBlank()) pub["phone"] = phone.take(30)
+            if (isNew) {
+                pub["points"] = 0
+                pub["wins"] = 0
+                pub["slips"] = 0
+                pub["createdAt"] = FieldValue.serverTimestamp()
+            }
+            db.collection("profiles").document(uid)
+                .set(pub, SetOptions.merge())
+                .await()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Never block sign-in if public presence mirror fails temporarily
+        }
     }
 
     suspend fun updateUserProfile(
