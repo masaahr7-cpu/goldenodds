@@ -412,19 +412,35 @@ async function syncFirebaseProfileAndLeaderboard(fbUser, methodOverride = "") {
     const lRef = doc(db, "leaderboard", uid);
     const lSnap = await getDoc(lRef);
     const existing = lSnap.exists() ? lSnap.data() || {} : null;
+    const pts = Math.max(0, Math.round(Number(existing?.points ?? profileData.points) || 0));
+    const wins = Math.max(0, Math.round(Number(existing?.totalWins ?? existing?.wins ?? profileData.wins) || 0));
+    const losses = Math.max(0, Math.round(Number(existing?.losses) || 0));
+    const slips = Math.max(wins + losses, Math.round(Number(existing?.totalSlips ?? existing?.slips ?? profileData.slips) || 0));
+    const winRate = computeEntryWinRate(wins, losses, slips, existing?.winRate);
     const lbPayload = {
       uid,
       username: profileData.username,
-      points: Math.max(0, Math.round(Number(existing?.points ?? profileData.points) || 0)),
-      wins: Math.max(0, Math.round(Number(existing?.wins ?? profileData.wins) || 0)),
-      slips: Math.max(0, Math.round(Number(existing?.slips ?? profileData.slips) || 0)),
+      name: String(existing?.name || profileData.username).slice(0, 60),
+      points: pts,
+      weeklyPoints: Math.max(0, Math.round(Number(existing?.weeklyPoints ?? pts) || 0)),
+      monthlyPoints: Math.max(0, Math.round(Number(existing?.monthlyPoints ?? pts) || 0)),
+      wins,
+      totalWins: wins,
+      losses,
+      slips,
+      totalSlips: slips,
+      winRate,
+      totalProfit: Number.isFinite(Number(existing?.totalProfit)) ? Math.round(Number(existing.totalProfit)) : 0,
       isOnline: true,
       lastActive: serverTimestamp(),
       date: nowIso
     };
-    const lbPhotoUrl = cleanPhotoUrl(profileData.photoURL || existing?.photoURL || "");
+    const lbPhotoUrl = cleanPhotoUrl(profileData.photoURL || existing?.avatar || existing?.photoURL || "");
     const lbPhotoB64 = String(profileData.photoBase64 || existing?.photoBase64 || "");
-    if (lbPhotoUrl) lbPayload.photoURL = lbPhotoUrl;
+    if (lbPhotoUrl) {
+      lbPayload.photoURL = lbPhotoUrl;
+      lbPayload.avatar = lbPhotoUrl;
+    }
     if (lbPhotoB64 && lbPhotoB64.startsWith("data:image/") && lbPhotoB64.length <= MAX_PHOTO_CHARS) {
       lbPayload.photoBase64 = lbPhotoB64;
     }
@@ -634,13 +650,14 @@ async function syncUserProgressToFirestore({ addPoints = 0, addWins = 0, addLoss
 }
 
 async function applyFirebaseUserToState(fbUser, methodOverride = "", redirectToHome = false) {
-  if (!fbUser?.uid) return;
+  if (!fbUser?.uid || isSigningOut) return;
   const authMethod = methodOverride || detectAuthMethod(fbUser);
   const displayName = deriveAuthUsername(fbUser);
   const photoURL = cleanPhotoUrl(fbUser.photoURL || "");
   const localSavedPhoto = loadLocalProfilePhoto(fbUser.uid) || loadLocalProfilePhoto(displayName);
 
-  // Clear local fallback session when signed in via Firebase Auth
+  // Clear local fallback session so signing out later cannot restore it
+  saveLocalSession(null);
   state.user = {
     uid: fbUser.uid,
     username: displayName,
@@ -714,7 +731,7 @@ async function initFirebaseClient() {
       // Handle redirect result (fallback when popup is blocked on mobile browsers)
       getRedirectResult(fbAuth)
         .then((res) => {
-          if (res?.user) {
+          if (res?.user && !isSigningOut) {
             applyFirebaseUserToState(res.user, detectAuthMethod(res.user), true);
             showToast(`Welcome, ${deriveAuthUsername(res.user)}`);
           }
@@ -722,8 +739,12 @@ async function initFirebaseClient() {
         .catch(() => {});
 
       onAuthStateChanged(fbAuth, (fbUser) => {
+        if (isSigningOut) return;
         if (fbUser) {
           applyFirebaseUserToState(fbUser, detectAuthMethod(fbUser), false);
+        } else if (state.user && !state.user.isLocal) {
+          resetSignedOutState();
+          render();
         }
       });
     }
@@ -1446,7 +1467,8 @@ const state = {
   publicSlips: [],
   publicSlipsLoading: true,
   lastSyncAt: 0,
-  appVersion: "goldenodds-web-v26",
+  appVersion: "goldenodds-web-v27",
+  loggingOut: false,
   archiveExpanded: false,
   historyTab: "all",
   historyStatusFilter: "all",
@@ -1583,7 +1605,6 @@ const state = {
   },
   openCommentsMap: {},
   zoomWonSlip: null,
-  leaderboardFilter: "all",
   systemMetrics: null,
   modal: null,
   deferredPrompt: null,
@@ -1603,6 +1624,48 @@ let liveRefreshTimer = null;
 let lastListenerErrorToastAt = 0;
 let swWaitingReg = null;
 let swReloading = false;
+let isSigningOut = false;
+
+function resetSignedOutState() {
+  clearOtpTimer();
+  resetRecaptcha();
+  otpConfirmationResult = null;
+  onlineNotifSentForUid = "";
+  saveLocalSession(null);
+  state.user = null;
+  state.profile = null;
+  state.profilePhoto = "";
+  state.mySlips = [];
+  state.savedAccas = [];
+  state.savedSlips = [];
+  state.favourites = [];
+  state.followedTipsters = [];
+  state.convertedCodes = [];
+  state.history = [];
+  state.devices = [];
+  state.userNotifications = [];
+  state.likedSlipIds = new Set();
+  state.activeBattleId = "";
+  state.battleSlips = [];
+  state.battleChat = [];
+  state.otpSent = false;
+  state.otpDigits = ["", "", "", "", "", ""];
+  state.authError = "";
+  state.authNotice = "";
+  state.authLoading = false;
+  state.authMethodActive = "";
+  state.adminRequests = [];
+  state.adminUsersList = [];
+  state.adminRequestSent = false;
+  if (state.modal === "match-stats") detachMatchChatListener();
+  state.modal = null;
+  clearUserListeners();
+  if (state.route === "/admin" || state.route === "/admin/system" || state.route === "/compose") {
+    state.route = "/account";
+    try { history.replaceState(null, "", "/account"); } catch {}
+    updateSeoForRoute("/account", null);
+  }
+}
 
 // ---------- Route Metadata & History API Router ----------
 const ROUTE_META = {
@@ -1950,15 +2013,27 @@ async function ensureAndSettleGoldenAiSlip(forceRegenerate = false) {
             const snap = await tx.get(aiRef);
             const ex = snap.exists() ? snap.data() || {} : {};
             const nextPts = Math.max(0, Math.round((Number(ex.points) || 0) + (Number(settled.pointsDelta) || 0)));
-            const nextWins = Math.round((Number(ex.wins) || 0) + (settled.slip.status === "won" ? 1 : 0));
-            const nextSlips = Math.round((Number(ex.slips) || 0) + 1);
+            const nextWeekly = Math.max(0, Math.round((Number(ex.weeklyPoints ?? ex.points) || 0) + (Number(settled.pointsDelta) || 0)));
+            const nextMonthly = Math.max(0, Math.round((Number(ex.monthlyPoints ?? ex.points) || 0) + (Number(settled.pointsDelta) || 0)));
+            const nextWins = Math.round((Number(ex.totalWins ?? ex.wins) || 0) + (settled.slip.status === "won" ? 1 : 0));
+            const nextLosses = Math.round((Number(ex.losses) || 0) + (settled.slip.status === "lost" ? 1 : 0));
+            const nextSlips = Math.max(nextWins + nextLosses, Math.round((Number(ex.totalSlips ?? ex.slips) || 0) + 1));
+            const winRate = computeEntryWinRate(nextWins, nextLosses, nextSlips, null);
             tx.set(aiRef, {
               uid: GOLDEN_AI_UID,
               username: GOLDEN_AI_NAME,
+              name: GOLDEN_AI_NAME,
               photoURL: GOLDEN_AI_AVATAR,
+              avatar: GOLDEN_AI_AVATAR,
               points: nextPts,
+              weeklyPoints: nextWeekly,
+              monthlyPoints: nextMonthly,
               wins: nextWins,
+              totalWins: nextWins,
+              losses: nextLosses,
               slips: nextSlips,
+              totalSlips: nextSlips,
+              winRate,
               isOnline: true,
               lastActive: serverTimestamp(),
               date: new Date().toISOString()
@@ -3182,6 +3257,11 @@ const actions = {
   go,
   refreshLive,
   refreshSystemMetrics,
+  closeModal() {
+    if (state.modal === "match-stats") detachMatchChatListener();
+    state.modal = null;
+    renderModal();
+  },
 
   setHomeSearch(v) {
     state.homeSearch = v;
@@ -5034,14 +5114,20 @@ const actions = {
             { username: name, photoBase64: dataUrl, updatedAt: nowIso },
             { merge: true }
           );
+          const pPts = Math.max(0, Math.round(Number(state.profile?.points) || 0));
+          const pWins = Math.max(0, Math.round(Number(state.profile?.wins) || 0));
+          const pSlips = Math.max(pWins, Math.round(Number(state.profile?.slips) || 0));
           await setDoc(
             doc(db, "leaderboard", state.user.uid),
             {
               username: name,
+              name,
               photoBase64: dataUrl,
-              points: Math.max(0, Math.round(Number(state.profile?.points) || 0)),
-              wins: Math.max(0, Math.round(Number(state.profile?.wins) || 0)),
-              slips: Math.max(0, Math.round(Number(state.profile?.slips) || 0)),
+              points: pPts,
+              wins: pWins,
+              totalWins: pWins,
+              slips: pSlips,
+              totalSlips: pSlips,
               lastActive: nowIso,
               date: nowIso
             },
@@ -5094,34 +5180,35 @@ const actions = {
     }
   },
   async logout() {
-    clearOtpTimer();
-    resetRecaptcha();
-    otpConfirmationResult = null;
-    if (fbAuth?.currentUser) {
-      try { await updatePresence(false); } catch {}
-      try { await signOut(fbAuth); } catch {}
+    if (isSigningOut) return;
+    isSigningOut = true;
+    state.loggingOut = true;
+    // Mark offline before signing out, but cap wait at 1.5s so logout never hangs
+    const hadFbUser = Boolean(fbAuth?.currentUser);
+    try {
+      if (hadFbUser) {
+        await Promise.race([
+          updatePresence(false).catch(() => {}),
+          new Promise((resolve) => setTimeout(resolve, 1500))
+        ]);
+      }
+      // Clear local session & UI state immediately so even a quick refresh stays logged out
+      resetSignedOutState();
+      render();
+      if (fbAuth) {
+        await signOut(fbAuth);
+      }
+      try { sessionStorage.clear(); } catch {}
+      showToast("Signed out successfully.");
+    } catch (err) {
+      console.error("Sign out error:", err?.message || err);
+      resetSignedOutState();
+      showToast("Signed out on this device.");
+    } finally {
+      isSigningOut = false;
+      state.loggingOut = false;
+      render();
     }
-    // Clear session ONLY — keep goldenodds_users fallback account saved!
-    saveLocalSession(null);
-    state.user = null;
-    state.profile = null;
-    state.profilePhoto = "";
-    state.mySlips = [];
-    state.savedSlips = [];
-    state.convertedCodes = [];
-    state.history = [];
-    state.devices = [];
-    state.otpSent = false;
-    state.otpDigits = ["", "", "", "", "", ""];
-    state.authError = "";
-    state.authNotice = "";
-    state.authLoading = false;
-    state.authMethodActive = "";
-    state.adminRequests = [];
-    state.adminRequestSent = false;
-    clearUserListeners();
-    showToast("Logged out.");
-    render();
   },
   toggleAllMembers() {
     state.showAllMembers = !state.showAllMembers;
@@ -5872,7 +5959,7 @@ function registerServiceWorker() {
     swReloading = true;
     window.location.reload();
   });
-  navigator.serviceWorker.register("/sw.js?v=goldenodds-web-v26").then((reg) => {
+  navigator.serviceWorker.register("/sw.js?v=goldenodds-web-v27").then((reg) => {
     if (reg.waiting && navigator.serviceWorker.controller) {
       showUpdateBanner(reg);
     }
@@ -5940,6 +6027,9 @@ function wireShellEvents() {
 
 // ---------- Boot ----------
 function init() {
+  window.addEventListener("unhandledrejection", (ev) => {
+    console.error("Unhandled async error:", ev?.reason?.message || ev?.reason || "unknown");
+  });
   wireShellEvents();
   setupInstallPrompt();
   setupNetworkBanner();

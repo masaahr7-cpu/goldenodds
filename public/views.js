@@ -2963,18 +2963,58 @@ function formatMemberSinceDate(ms) {
   return `${day} ${months[d.getMonth()]} ${d.getFullYear()}`;
 }
 
-const DEMO_LEADERBOARD_USERS = [
-  { id: "demo_goldenking", username: "GoldenKing", name: "GoldenKing", points: 2480, weeklyPoints: 620, monthlyPoints: 1840, wins: 19, totalWins: 19, losses: 3, slips: 22, totalSlips: 22, winRate: 86.4, totalProfit: 485000, isDemo: true },
-  { id: "demo_mbeyaboy", username: "MbeyaBoy", name: "MbeyaBoy", points: 2140, weeklyPoints: 540, monthlyPoints: 1620, wins: 16, totalWins: 16, losses: 4, slips: 20, totalSlips: 20, winRate: 80.0, totalProfit: 372000, isDemo: true },
-  { id: "demo_surebettor", username: "SureBettor", name: "SureBettor", points: 1890, weeklyPoints: 490, monthlyPoints: 1410, wins: 14, totalWins: 14, losses: 4, slips: 18, totalSlips: 18, winRate: 77.8, totalProfit: 298000, isDemo: true },
-  { id: "demo_simbatipster", username: "SimbaTipster", name: "SimbaTipster", points: 1610, weeklyPoints: 410, monthlyPoints: 1200, wins: 12, totalWins: 12, losses: 4, slips: 16, totalSlips: 16, winRate: 75.0, totalProfit: 245000, isDemo: true },
-  { id: "demo_tzoddsmaster", username: "TzOddsMaster", name: "TzOddsMaster", points: 1420, weeklyPoints: 360, monthlyPoints: 1090, wins: 11, totalWins: 11, losses: 5, slips: 16, totalSlips: 16, winRate: 68.8, totalProfit: 188000, isDemo: true },
-  { id: "demo_darpredictor", username: "DarPredictor", name: "DarPredictor", points: 1250, weeklyPoints: 310, monthlyPoints: 940, wins: 9, totalWins: 9, losses: 4, slips: 13, totalSlips: 13, winRate: 69.2, totalProfit: 156000, isDemo: true },
-  { id: "demo_kilimanjarobet", username: "KilimanjaroBet", name: "KilimanjaroBet", points: 1080, weeklyPoints: 260, monthlyPoints: 820, wins: 8, totalWins: 8, losses: 4, slips: 12, totalSlips: 12, winRate: 66.7, totalProfit: 124000, isDemo: true },
-  { id: "demo_zanzibarsharp", username: "ZanzibarSharp", name: "ZanzibarSharp", points: 920, weeklyPoints: 220, monthlyPoints: 690, wins: 7, totalWins: 7, losses: 4, slips: 11, totalSlips: 11, winRate: 63.6, totalProfit: 96000, isDemo: true },
-  { id: "demo_arushapicks", username: "ArushaPicks", name: "ArushaPicks", points: 790, weeklyPoints: 180, monthlyPoints: 580, wins: 6, totalWins: 6, losses: 4, slips: 10, totalSlips: 10, winRate: 60.0, totalProfit: 74000, isDemo: true },
-  { id: "demo_mwanzalegend", username: "MwanzaLegend", name: "MwanzaLegend", points: 640, weeklyPoints: 140, monthlyPoints: 470, wins: 5, totalWins: 5, losses: 4, slips: 9, totalSlips: 9, winRate: 55.6, totalProfit: 52000, isDemo: true }
-];
+const BLOCKED_FAKE_NAMES = new Set(["demo", "test", "john", "jane", "admin"]);
+
+function buildRealLeaderboardRows(state) {
+  const realLb = Array.isArray(state.leaderboard) ? state.leaderboard : [];
+  const profiles = Array.isArray(state.onlineProfiles) ? state.onlineProfiles : [];
+  const byUid = new Map();
+
+  for (const e of realLb) {
+    if (!e) continue;
+    const id = String(e.uid || e.id || "").trim();
+    if (!id) continue;
+    const isAi = id === GOLDEN_AI_UID || String(e.username || "").toLowerCase().includes("golden ai");
+    if (!isAi && BLOCKED_FAKE_NAMES.has(String(e.username || "").toLowerCase().trim())) continue;
+    byUid.set(id, { ...e, id, uid: id });
+  }
+
+  // Include real signed-in members from Firestore /profiles even before their first settled win
+  for (const p of profiles) {
+    if (!p) continue;
+    const id = String(p.uid || p.id || "").trim();
+    if (!id || id === GOLDEN_AI_UID || byUid.has(id)) continue;
+    const uname = deriveDisplayName(p);
+    if (uname.length < 2 || BLOCKED_FAKE_NAMES.has(uname.toLowerCase().trim())) continue;
+    const pts = Math.max(0, Math.round(Number(p.points) || 0));
+    const wins = Math.max(0, Math.round(Number(p.wins) || 0));
+    const slips = Math.max(wins, Math.round(Number(p.slips) || 0));
+    byUid.set(id, {
+      id,
+      uid: id,
+      name: uname,
+      username: uname,
+      avatar: p.photoURL || "",
+      photoURL: p.photoURL || "",
+      photoBase64: p.photoBase64 || "",
+      points: pts,
+      weeklyPoints: pts,
+      monthlyPoints: pts,
+      wins,
+      totalWins: wins,
+      losses: 0,
+      slips,
+      totalSlips: slips,
+      winRate: slips > 0 ? Math.min(100, Math.round((wins / slips) * 1000) / 10) : 0,
+      totalProfit: 0,
+      isOnline: p.isOnline !== false,
+      lastSeen: p.lastSeen || p.lastActive || p.updatedAt || "",
+      lastActive: p.lastActive || p.lastSeen || p.updatedAt || ""
+    });
+  }
+
+  return Array.from(byUid.values());
+}
 
 function getPeriodPoints(entry, period) {
   if (period === "week") return Math.max(0, Math.round(Number(entry?.weeklyPoints ?? entry?.points) || 0));
@@ -3041,20 +3081,21 @@ function renderPodiumSlot(entry, rankNum, period, isOnlineNow, actions, isAi) {
 }
 
 export function renderTipsters(container, state, actions) {
-  const realLb = Array.isArray(state.leaderboard) ? state.leaderboard : [];
+  const realLb = buildRealLeaderboardRows(state);
   const isGlobal = state.leaderboardSource === "global";
   const period = state.leaderboardPeriod || "all";
   const filter = state.leaderboardFilter || "all";
   const isOffline = (typeof navigator !== "undefined" && !navigator.onLine) || state.leaderboardSource === "offline";
-  const showDemo = !state.leaderboardLoading && realLb.length === 0;
-  const sourceRows = showDemo ? DEMO_LEADERBOARD_USERS : realLb;
+  const sourceRows = realLb;
 
   const sortedByPeriod = [...sourceRows].sort((a, b) => {
     const dp = getPeriodPoints(b, period) - getPeriodPoints(a, period);
     if (dp !== 0) return dp;
     const dw = (Number(b.totalWins ?? b.wins) || 0) - (Number(a.totalWins ?? a.wins) || 0);
     if (dw !== 0) return dw;
-    return getEntryWinRate(b) - getEntryWinRate(a);
+    const dr = getEntryWinRate(b) - getEntryWinRate(a);
+    if (dr !== 0) return dr;
+    return String(a.username || "").localeCompare(String(b.username || ""));
   });
 
   const isAiEntry = (e) => e && (e.id === GOLDEN_AI_UID || e.uid === GOLDEN_AI_UID || String(e.username || "").toLowerCase().includes("golden ai"));
@@ -3063,7 +3104,7 @@ export function renderTipsters(container, state, actions) {
     ? String(state.profile?.name || state.user.displayName || state.user.username || "").toLowerCase()
     : "";
   const isMeEntry = (e) => Boolean(
-    e && !e.isDemo && (
+    e && (
       (myUid && (e.uid === myUid || e.id === myUid)) ||
       (myNameLower && String(e.username || "").toLowerCase() === myNameLower)
     )
@@ -3078,7 +3119,7 @@ export function renderTipsters(container, state, actions) {
             icon("alertTriangle", 20, "#FFC107"),
             el("div", {}, [
               el("strong", { style: { color: "#FFFFFF", fontSize: "13.5px", display: "block" }, text: "No Internet - Check Connection - Tap to Retry" }),
-              el("span", { class: "sub", style: { margin: 0, fontSize: "11.5px" }, text: showDemo ? "Showing preview rankings until you reconnect." : "Showing last synced rankings." })
+              el("span", { class: "sub", style: { margin: 0, fontSize: "11.5px" }, text: "Reconnect to sync live global rankings." })
             ])
           ]),
           el("button", {
@@ -3092,11 +3133,11 @@ export function renderTipsters(container, state, actions) {
   }
 
   // My Rank Card on top
-  const myRealIdx = realLb.findIndex(isMeEntry);
-  const myEntry = myRealIdx >= 0 ? realLb[myRealIdx] : null;
+  const myRealIdx = sortedByPeriod.findIndex(isMeEntry);
+  const myEntry = myRealIdx >= 0 ? sortedByPeriod[myRealIdx] : null;
   const myPts = myEntry ? getPeriodPoints(myEntry, period) : Math.max(0, Math.round(Number(state.profile?.points) || 0));
   const myRankNum = myRealIdx >= 0 ? myRealIdx + 1 : 0;
-  const totalReal = Math.max(1, realLb.length);
+  const totalReal = Math.max(1, sortedByPeriod.length);
   const myTopPct = myRankNum > 0 ? Math.max(1, Math.min(100, Math.round((myRankNum / totalReal) * 100))) : 0;
   const myRankSummary = !state.user
     ? "Sign in to claim your global rank and climb the podium!"
@@ -3116,7 +3157,7 @@ export function renderTipsters(container, state, actions) {
         el("div", { style: { flex: 1, minWidth: "180px" } }, [
           el("div", { class: "row-wrap", style: { alignItems: "center", gap: "6px" } }, [
             el("span", { class: "badge badge-gold", text: myRankNum > 0 ? `RANK #${myRankNum}` : "MY RANK" }),
-            el("span", { class: isGlobal && !showDemo ? "badge badge-green" : "badge badge-yellow", text: isGlobal && !showDemo ? "LIVE SYNC" : showDemo ? "DEMO PREVIEW" : "SYNCING" })
+            el("span", { class: isGlobal ? "badge badge-green" : "badge badge-yellow", text: isGlobal ? "LIVE SYNC" : "SYNCING" })
           ]),
           el("div", { class: "my-rank-headline", text: myRankSummary }),
           el("div", { class: "sub", style: { margin: "2px 0 0", fontSize: "11.5px" }, text: "Win = +100 pts + profit · Sure Bet = +150 pts · Lose = +10 pts" })
@@ -3195,20 +3236,17 @@ export function renderTipsters(container, state, actions) {
     return;
   }
 
-  // Demo Preview Callout when Firestore has no users yet
-  if (showDemo) {
+  // Empty state when Firestore truly has 0 real users yet
+  if (realLb.length === 0) {
     container.appendChild(
-      el("div", { class: "card card-tip-admin go-card-enter", style: { textAlign: "center", padding: "16px" } }, [
-        el("div", { class: "row", style: { justifyContent: "center", alignItems: "center", gap: "6px", marginBottom: "6px" } }, [
-          icon("trophy", 18, "#FFC107"),
-          el("span", { class: "badge badge-gold", text: "DEMO PREVIEW" })
-        ]),
-        el("strong", { style: { display: "block", fontSize: "15px", color: "#FFFFFF" }, text: "You can be #1 - Post your first winning slip" }),
-        el("p", { class: "sub", style: { margin: "4px auto 12px", maxWidth: "400px" }, text: "No ranked players have posted yet. Preview rankings are shown below until real slips are verified." }),
+      el("div", { class: "card card-tip-admin go-card-enter empty-state-box", style: { textAlign: "center", padding: "26px 16px" } }, [
+        icon("trophy", 34, "#FFC107"),
+        el("strong", { style: { display: "block", fontSize: "16px", color: "#FFFFFF" }, text: "No ranked players yet" }),
+        el("p", { class: "sub", style: { margin: "4px auto 12px", maxWidth: "380px" }, text: "Be the first real tipster on the leaderboard — sign in and post your first winning slip." }),
         el("button", {
           type: "button",
           class: "btn btn-gold",
-          text: "You can be #1 - Post your first winning slip",
+          text: state.user ? "Post Winning Slip" : "Sign In to Join",
           onClick: () => actions.go(state.user ? "/compose" : "/account")
         })
       ])
@@ -3309,16 +3347,14 @@ export function renderTipsters(container, state, actions) {
         el("div", { class: "row-wrap", style: { alignItems: "center", gap: "8px" } }, [
           el("h2", { class: "section-title", style: { margin: 0 }, text: "Rankings (#4–#50)" }),
           el("span", {
-            class: showDemo ? "badge badge-yellow" : isGlobal ? "badge badge-green" : "badge badge-muted",
-            text: showDemo ? "DEMO" : isGlobal ? "GLOBAL" : "SYNCING"
+            class: isGlobal ? "badge badge-green" : "badge badge-muted",
+            text: isGlobal ? "GLOBAL" : "SYNCING"
           })
         ]),
         el("p", {
           class: "sub",
           style: { marginTop: "4px" },
-          text: showDemo
-            ? "Preview data shown — live Firestore sync replaces this automatically once players win."
-            : "Synced live from Firestore across all phones & laptops."
+          text: "Synced live from Firestore across all phones & laptops."
         })
       ]),
       el("button", {
@@ -3392,7 +3428,7 @@ export function renderTipsters(container, state, actions) {
               el("span", {
                 class: "sub",
                 style: { fontSize: "11px", margin: 0, display: "block", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" },
-                text: `${entry.totalWins ?? entry.wins ?? 0}W · ${profitStr}${entry.isDemo ? " · Preview" : ""}`
+                text: `${entry.totalWins ?? entry.wins ?? 0}W · ${profitStr}`
               })
             ])
           ]),
@@ -4864,7 +4900,15 @@ export function renderAccount(container, state, actions) {
       renderBookieGrid(state.defaultBookie, actions.setDefaultBookie),
       el("div", { class: "row", style: { marginTop: "12px", gap: "8px" } }, [
         el("button", { class: "btn btn-outline", style: { flex: 1 }, text: "My Slips", onClick: () => actions.go("/my-slips") }),
-        el("button", { class: "btn btn-gold", style: { flex: 1 }, text: "Logout", onClick: actions.logout })
+        el("button", {
+          type: "button",
+          class: "btn btn-gold",
+          id: "account-logout-btn",
+          style: { flex: 1 },
+          disabled: Boolean(state.loggingOut),
+          text: state.loggingOut ? "Signing out..." : "Logout",
+          onClick: () => actions.logout && actions.logout()
+        })
       ]),
       isAdminUser(state)
         ? el("button", {
